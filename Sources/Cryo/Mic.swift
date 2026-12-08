@@ -54,6 +54,15 @@ enum Mic {
         return Device(id: id, uid: uid.takeRetainedValue() as String, name: name.takeRetainedValue() as String)
     }
 
+    /// Calls `changed` on the main queue whenever a mic is plugged in or out, or the system's default mic changes,
+    /// so the menu and Settings show the mic that recording would really use.
+    static func observe(_ changed: @escaping () -> Void) {
+        for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { _, _ in changed() }
+        }
+    }
+
     static func get<T>(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) -> OSStatus {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size = UInt32(MemoryLayout<T>.size)

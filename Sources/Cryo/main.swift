@@ -26,6 +26,10 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         browser.onChange = { [weak self] in self?.refresh() }
         settings.onImport = { [weak self] in self?.importFiles($0) }
         settings.onChange = { [weak self] in self?.refresh() }
+        Mic.observe { [weak self] in // a headset plugged in: the menu and Settings show the new mic right away
+            self?.refresh()
+            self?.settings.refresh()
+        }
         settings.onFolder = { [weak self] in
             self?.watchFolder()
             self?.pickUpDroppedFiles()
