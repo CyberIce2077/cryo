@@ -36,6 +36,10 @@ final class Track {
     }
 }
 
+/// The recording device's sample rate, read on the audio thread and updated when the device changes it.
+// ponytail: a plain Double shared across threads (aligned 64-bit, so reads aren't torn); a lock if it ever grows.
+private final class Rate { var value = 48000.0 }
+
 /// Records the mic (you) and everything the Mac plays (the others on the call) into two tracks.
 /// System audio comes from a Core Audio process tap: no screen recording permission, no bot in the call.
 final class Recorder {
@@ -52,8 +56,10 @@ final class Recorder {
         mic = try Track(dir.appendingPathComponent("mic.caf"))
         if systemAudio { call = try Track(dir.appendingPathComponent("call.caf")) }
         do {
-            if systemAudio { try startCall() }
+            // The mic first: a Bluetooth headset's mic switches it to its hands-free mode, which changes its rate; the
+            // system audio capture runs on the same device, so it should start after that switch, not before.
             try startMic()
+            if systemAudio { try startCall() }
         } catch {
             stop()
             throw error
@@ -113,10 +119,6 @@ final class Recorder {
         description.isPrivate = true
         try check(AudioHardwareCreateProcessTap(description, &tap), "create the system audio tap")
 
-        var format = AudioStreamBasicDescription()
-        try check(Mic.get(tap, kAudioTapPropertyFormat, &format), "read the system audio format")
-        let rate = format.mSampleRate
-
         // The aggregate device runs on the output device's clock and carries the tap as its input.
         var output = AudioObjectID(kAudioObjectUnknown)
         try check(Mic.get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultSystemOutputDevice, &output), "find the output device")
@@ -135,12 +137,25 @@ final class Recorder {
         ]
         try check(AudioHardwareCreateAggregateDevice(settings as CFDictionary, &aggregate), "create the recording device")
 
+        // Audio arrives at the recording device's own rate, which isn't the tap's and can change mid-meeting (a Bluetooth
+        // headset switching modes). Read it now and follow changes; a wrong rate plays the others back too fast or slow.
+        let rate = Rate()
+        var nominal = 0.0
+        try check(Mic.get(aggregate, kAudioDevicePropertyNominalSampleRate, &nominal), "read the recording rate")
+        rate.value = nominal
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(aggregate, &address, nil) { [aggregate] _, _ in
+            var now = 0.0
+            if Mic.get(aggregate, kAudioDevicePropertyNominalSampleRate, &now) == noErr, now > 0 { rate.value = now }
+        }
+
         // The tap's stream comes after any input streams of the output device itself (e.g. a headset mic), so take the last.
         // ponytail: writes on the audio thread; move to a ring buffer if glitches show up on slow disks.
         try check(AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, nil) { [weak self] _, input, _, _, _ in
             guard let tap = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input)).last,
                   let data = tap.mData else { return }
-            self?.call?.append(data.assumingMemoryBound(to: Float.self), count: Int(tap.mDataByteSize) / 4, rate: rate)
+            self?.call?.append(data.assumingMemoryBound(to: Float.self), count: Int(tap.mDataByteSize) / 4, rate: rate.value)
         }, "start recording system audio")
         try check(AudioDeviceStart(aggregate, proc), "start recording system audio")
     }
