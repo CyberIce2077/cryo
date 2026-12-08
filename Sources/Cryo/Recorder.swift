@@ -66,7 +66,7 @@ final class Recorder {
         }
     }
 
-    /// macOS only lists Cryo under System Audio Recording once Cryo has asked, which happens when the capture starts.
+    /// The fallback way to ask: macOS only lists Cryo under System Audio Recording once Cryo has asked, which happens when the capture starts.
     /// So this starts it for a moment (no mic, nothing kept) to bring up macOS's own prompt.
     static func askForSystemAudio() {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cryo-ask-\(UUID().uuidString)")
@@ -173,5 +173,34 @@ final class Recorder {
 
     private func check(_ status: OSStatus, _ what: String) throws {
         guard status == noErr else { throw Failure("Couldn't \(what) (error \(status)).") }
+    }
+}
+
+/// System Audio Recording has no public status API. macOS's own permission functions (TCC), which the reference apps
+/// for Core Audio taps use too, report and request it; if they're ever missing, Cryo starts the capture briefly instead.
+// ponytail: private TCC functions, looked up at run time; the fallback keeps Cryo working if a macOS update drops them.
+enum SystemAudioAccess {
+    enum Status { case allowed, denied, notAsked }
+    private static let tcc = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW)
+    private static let service = "kTCCServiceAudioCapture" as CFString
+
+    /// nil when macOS can't say (the functions are missing).
+    static var status: Status? {
+        guard let f = dlsym(tcc, "TCCAccessPreflight") else { return nil }
+        switch unsafeBitCast(f, to: (@convention(c) (CFString, CFDictionary?) -> Int).self)(service, nil) {
+        case 0: return .allowed
+        case 1: return .denied
+        default: return .notAsked
+        }
+    }
+
+    /// Brings up macOS's prompt; `done` runs on the main queue once it's answered.
+    static func request(_ done: @escaping (Bool) -> Void) {
+        guard let f = dlsym(tcc, "TCCAccessRequest") else {
+            Recorder.askForSystemAudio()
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { done(status == .allowed) }
+        }
+        typealias Request = @convention(c) (CFString, CFDictionary?, @convention(block) @escaping (Bool) -> Void) -> Void
+        unsafeBitCast(f, to: Request.self)(service, nil) { granted in DispatchQueue.main.async { done(granted) } }
     }
 }

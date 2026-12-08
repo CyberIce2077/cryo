@@ -75,6 +75,8 @@ final class Settings: NSObject {
     private var window: NSWindow?
     private var micAllowed: NSView!
     private var micAllow: NSView!
+    private var audioAllowed: NSView!
+    private var audioAllow: NSView!
     private let micPicker = NSPopUpButton()
     private let keepPicker = NSPopUpButton()
     private let keepChoices = [(1, "1 day"), (7, "7 days"), (30, "30 days"), (0, "Forever")]
@@ -98,6 +100,9 @@ final class Settings: NSObject {
         let granted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         micAllowed.isHidden = !granted
         micAllow.isHidden = granted
+        let audio = SystemAudioAccess.status == .allowed
+        audioAllowed.isHidden = !audio
+        audioAllow.isHidden = audio
 
         // Mics come and go (AirPods, USB), so the list is rebuilt each time.
         micPicker.removeAllItems()
@@ -138,16 +143,22 @@ final class Settings: NSObject {
                                   spacing: 6, align: .centerX))
         drop.onDrop = { [weak self] in self?.onImport($0) }
 
-        // Permissions. System audio has no status API, so that row just opens the right pane.
-        micAllowed = stack([symbol("checkmark.circle.fill", size: 12, color: .systemGreen), label("Allowed", size: 12, color: .secondaryLabelColor)],
-                           vertical: false, spacing: 4)
-        micAllow = FlatButton("Allow", primary: true, height: 24, target: self, action: #selector(allowMic))
-        micAllow.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        let micStatus = NSStackView()
-        micStatus.setViews([micAllowed, micAllow], in: .trailing)
-        micStatus.widthAnchor.constraint(equalToConstant: 84).isActive = true
-        let open = FlatButton("Allow", primary: true, height: 24, target: self, action: #selector(askSystemAudio))
-        open.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        // Permissions: "Allowed" with a check once granted, otherwise an Allow button.
+        func permission(_ action: Selector) -> (allowed: NSView, allow: NSView, status: NSView) {
+            let allowed = stack([symbol("checkmark.circle.fill", size: 12, color: .systemGreen), label("Allowed", size: 12, color: .secondaryLabelColor)],
+                                vertical: false, spacing: 4)
+            let allow = FlatButton("Allow", primary: true, height: 24, target: self, action: action)
+            allow.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            let status = NSStackView()
+            status.setViews([allowed, allow], in: .trailing)
+            status.widthAnchor.constraint(equalToConstant: 84).isActive = true
+            return (allowed, allow, status)
+        }
+        let mic = permission(#selector(allowMic)), audio = permission(#selector(askSystemAudio))
+        (micAllowed, micAllow, audioAllowed, audioAllow) = (mic.allowed, mic.allow, audio.allowed, audio.allow)
+        let micStatus = mic.status, open = audio.status
+        // A permission switched in System Settings shows up as soon as the user is back.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in self?.refresh() }
         let remove = NSButton(title: "Remove All Permissions…", target: self, action: #selector(removePermissions))
         remove.isBordered = false
         remove.font = .systemFont(ofSize: 12)
@@ -225,7 +236,7 @@ final class Settings: NSObject {
         let root = stack(
             [header, sectionTitle("Import"), drop] + group("Permissions", [
                 featureRow("mic.fill", "Microphone", note("Records your side of the meeting"), micStatus, tint: .systemRed),
-                featureRow("speaker.wave.2.fill", "System Audio Recording", note("Records the others on the call. If macOS doesn't ask, add Cryo with + under System Audio Recording Only"), open, tint: .systemPurple),
+                featureRow("speaker.wave.2.fill", "System Audio Recording", note("Records the others on the call"), open, tint: .systemPurple),
             ], footer: permissionsFooter) + group("Recording", [
                 featureRow("mic", "Record from", note("Your side of the meeting"), picker(micPicker, #selector(micChanged)), tint: .systemOrange),
                 featureRow("speaker.wave.2", "Record system audio", note("The others on the call, and anything else your Mac plays"), system, tint: .systemPurple),
@@ -318,18 +329,34 @@ final class Settings: NSObject {
                 }
             }
         } else {
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+            openSystemSettings("Privacy_Microphone")
         }
     }
 
     /// Brings up macOS's own prompt; after "Don't Allow" macOS won't ask again, so then the settings page opens instead.
+    /// macOS's prompt, or, once it's been declined (macOS won't ask again), its settings page.
     @objc private func askSystemAudio() {
-        if UserDefaults.standard.bool(forKey: "askedSystemAudio") {
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+        guard SystemAudioAccess.status != .denied else { return openSystemSettings("Privacy_ScreenCapture") }
+        stayVisible()
+        SystemAudioAccess.request { [weak self] _ in
+            self?.refresh()
+            self?.show() // answered: bring Settings back to the front
         }
-        else { stayVisible() } // only when macOS's prompt comes up, not when the settings page opens
-        UserDefaults.standard.set(true, forKey: "askedSystemAudio")
-        Recorder.askForSystemAudio()
+    }
+
+    /// Opens a privacy page in System Settings, and brings Cryo's Settings back once System Settings is closed or left.
+    private func openSystemSettings(_ anchor: String) {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")!)
+        let center = NSWorkspace.shared.notificationCenter
+        var watch: [NSObjectProtocol] = []
+        let back: (Notification) -> Void = { [weak self] n in
+            guard (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.apple.systempreferences" else { return }
+            watch.forEach(center.removeObserver)
+            watch = []
+            self?.show()
+        }
+        watch = [center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main, using: back),
+                 center.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main, using: back)]
     }
 
     @objc private func micChanged() {
@@ -438,7 +465,6 @@ final class Settings: NSObject {
             if let id = Bundle.main.bundleIdentifier {
                 try? Process.run(URL(fileURLWithPath: "/usr/bin/tccutil"), arguments: ["reset", "All", id]).waitUntilExit()
             }
-            UserDefaults.standard.removeObject(forKey: "askedSystemAudio") // so Allow brings up macOS's prompt again
             NSApp.terminate(nil)
         }
     }
