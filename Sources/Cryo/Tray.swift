@@ -53,7 +53,9 @@ private final class Row: NSView {
             content.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            // The list's scrollbar strip catches clicks along its right edge even while the scrollbar is hidden, so
+            // the play button stays clear of it (the hover highlight still runs the full width).
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6 - NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)),
         ])
         if action != nil {
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
