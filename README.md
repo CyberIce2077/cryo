@@ -90,6 +90,10 @@ Headphones give the cleanest transcript. Without them your microphone also hears
 
 If Cryo quits or crashes during a meeting, what was recorded so far is transcribed the next time it starts.
 
+**Automatic recording:** when Chrome, Firefox, Safari, Brave or Edge uses your microphone for 5 seconds (you joined a call, in Teams or anything else in the browser), Cryo starts recording and shows a notification with a **Stop** button. It stops 30 seconds after the call ends. Recordings you start yourself are never stopped automatically. Turn it off, or off for one browser, in Settings → Automatic recording.
+
+To start over with permissions, Settings → Permissions → **Remove All Permissions…** resets them and quits Cryo; you're asked again the next time you record.
+
 While a meeting is being transcribed, its row in the menu shows a spinner and the current step, and opens once it's done.
 
 If you replace a recording in the folder with a different file, Cryo transcribes it again and replaces the old transcript.
