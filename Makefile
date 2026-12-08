@@ -4,6 +4,7 @@ VERSION := $(shell /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString"
 ZIP := build/Cryo-$(VERSION).zip
 ID := io.github.cyberice2077.cryo
 KC := $(HOME)/Library/Keychains/cryo-signing.keychain-db
+LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 # macOS ties permissions to the signature. Ad-hoc ("-") changes every build, so `make cert` once
 # creates a local "Cryo Developer" identity that keeps the Microphone and System Audio grants across rebuilds.
@@ -25,6 +26,8 @@ $(BIN): Package.swift Sources/Cryo/*.swift Info.plist Resources/AppIcon.icns $(w
 	cp Resources/AppIcon.icns $(APP)/Contents/Resources/
 	@[ "$(SIGN)" != "Cryo Developer" ] || security unlock-keychain -p cryo $(KC)
 	codesign --force --sign "$(SIGN)" $(if $(filter Cryo,$(SIGN)),--keychain $(KC)) $(APP)
+	@# Keep the build copy out of macOS's app registry, so `open -a Cryo` and Spotlight always find the installed app.
+	-@$(LSREGISTER) -u $(APP) 2>/dev/null
 
 # Permissions survive as long as the signature's requirement stays the same; reset them only when it changes.
 install: $(BIN)
@@ -60,7 +63,7 @@ cert:
 # The parts that need no audio or models: transcript assembly, the meetings folder, the MCP tools, the transcript view.
 check:
 	mkdir -p build
-	swiftc -swift-version 5 -target arm64-apple-macos14.2 $(addprefix Sources/Cryo/,Transcript.swift Meetings.swift MCP.swift Browser.swift UI.swift Index.swift Player.swift) Tests/main.swift -o build/check
+	swiftc -swift-version 5 -target arm64-apple-macos14.2 $(addprefix Sources/Cryo/,Transcript.swift Meetings.swift MCP.swift Browser.swift UI.swift Index.swift Player.swift Agents.swift) Tests/main.swift -o build/check
 	build/check
 
 clean:

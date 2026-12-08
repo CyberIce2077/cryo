@@ -98,6 +98,10 @@ An imported file has no separate microphone track, so everyone in it is labelled
 
 ## Connect agents
 
+The easy way: Cryo → Settings → **Agents** shows Claude Code and Claude Desktop with a **Connect** button each. Cryo sets them up for you: Claude Code through its `claude mcp add` command, Claude Desktop by adding Cryo to its settings file (after saving a backup copy next to it). It also offers to restart Claude Desktop. The first time you open Cryo, it offers this once if it finds either app.
+
+To set it up by hand, or for another app:
+
 **Claude Code:**
 
 ```sh

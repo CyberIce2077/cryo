@@ -155,5 +155,57 @@ assert(text(ask("get_transcript", ["name": "2026-12-01 0900", "from": "01:00", "
 assert(text(ask("get_transcript", ["name": "2026-12-01 0900", "to": "00:00:10"])).hasSuffix("2 speakers\n\n**Me** [00:00:10]: Deploying today, deploy everything, we keep deploying.\n"))
 assert(ask("get_transcript", ["name": "2026-12-01 0900", "from": "ten"])["isError"] as? Bool == true)
 
+// Agents: a fake home, so the real Claude settings and the real claude command are never touched.
+let fakeHome = root.appendingPathComponent("Home"), fakeBin = fakeHome.appendingPathComponent(".local/bin")
+Agents.home = fakeHome
+Agents.command = "/opt/homebrew/bin/cryo"
+Agents.claudeDesktopApp = nil
+assert(Agents.state(.claudeDesktop) == .notInstalled)
+Agents.claudeDesktopApp = root.appendingPathComponent("Claude.app")
+try! FileManager.default.createDirectory(at: Agents.claudeDesktopApp!, withIntermediateDirectories: true)
+let desktop = fakeHome.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json")
+let backup = URL(fileURLWithPath: desktop.path + ".cryo-backup")
+func config() -> JSON { try! JSONSerialization.jsonObject(with: Data(contentsOf: desktop)) as! JSON }
+func servers() -> JSON { config()["mcpServers"] as! JSON }
+assert(Agents.state(.claudeDesktop) == .notConnected) // no config, not even the folder
+try! Agents.connect(.claudeDesktop)
+assert(servers()["cryo"] as! JSON as NSDictionary == ["command": "/opt/homebrew/bin/cryo", "args": ["mcp"]])
+assert(Agents.state(.claudeDesktop) == .connected && !FileManager.default.fileExists(atPath: backup.path))
+let theirs = #"{"globalShortcut": "Cmd+K", "mcpServers": {"cryo": {"command": "/old/Cryo", "args": ["mcp"]}, "files": {"command": "npx", "args": ["-y", "fs"]}}}"#
+try! theirs.write(to: desktop, atomically: true, encoding: .utf8)
+assert(Agents.state(.claudeDesktop) == .outdated)
+try! Agents.connect(.claudeDesktop)
+assert(Agents.state(.claudeDesktop) == .connected && (try! String(contentsOf: backup, encoding: .utf8)) == theirs)
+assert(config()["globalShortcut"] as? String == "Cmd+K" && servers()["files"] as! JSON as NSDictionary == ["command": "npx", "args": ["-y", "fs"]])
+try! Agents.remove(.claudeDesktop)
+assert(Agents.state(.claudeDesktop) == .notConnected && servers().keys.sorted() == ["files"] && config()["globalShortcut"] as? String == "Cmd+K")
+let broken = Data(#"{"mcpServers": {"#.utf8)
+try! broken.write(to: desktop)
+do { try Agents.connect(.claudeDesktop); assert(false, "connected over a broken config") } catch { assert(error.localizedDescription.contains("isn't valid JSON")) }
+assert(try! Data(contentsOf: desktop) == broken)
+
+// Claude Code: state from ~/.claude.json, changes through a fake claude that logs its arguments.
+let log = root.appendingPathComponent("claude.log")
+try! FileManager.default.createDirectory(at: fakeBin, withIntermediateDirectories: true)
+try! "#!/bin/sh\necho \"$@\" >> '\(log.path)'\n".write(to: fakeBin.appendingPathComponent("claude"), atomically: true, encoding: .utf8)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBin.appendingPathComponent("claude").path)
+assert(Agents.cli == fakeBin.appendingPathComponent("claude").path)
+func claudeJSON(_ s: String) { try! s.write(to: fakeHome.appendingPathComponent(".claude.json"), atomically: true, encoding: .utf8) }
+assert(Agents.state(.claudeCode) == .notConnected) // no ~/.claude.json yet
+claudeJSON(#"{"projects": {}, "mcpServers": {"other": {"type": "http", "url": "https://x"}}}"#)
+assert(Agents.state(.claudeCode) == .notConnected)
+claudeJSON(#"{"mcpServers": {"cryo": {"type": "stdio", "command": "/opt/homebrew/bin/cryo", "args": ["mcp"], "env": {}}}}"#)
+assert(Agents.state(.claudeCode) == .connected)
+claudeJSON(#"{"mcpServers": {"cryo": {"type": "stdio", "command": "/Users/x/cryo/build/Cryo.app/Contents/MacOS/Cryo", "args": ["mcp"]}}}"#)
+assert(Agents.state(.claudeCode) == .outdated)
+try! Agents.connect(.claudeCode)
+try! Agents.remove(.claudeCode)
+assert(try! String(contentsOf: log, encoding: .utf8) == """
+    mcp remove cryo --scope user
+    mcp add cryo --scope user -- /opt/homebrew/bin/cryo mcp
+    mcp remove cryo --scope user
+
+    """)
+
 try? FileManager.default.removeItem(at: root)
 print("ok")

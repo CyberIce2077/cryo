@@ -44,6 +44,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         pickUpDroppedFiles(index: false) // a fast launch: the index catches up with the next change in the folder
         refresh()
         next()
+        AgentsPrompt.offer() // once, if a supported agent app isn't connected yet; checks in the background
     }
 
     func applicationWillTerminate(_: Notification) {

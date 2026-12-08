@@ -75,6 +75,7 @@ final class Settings: NSObject {
     private let keepChoices = [(1, "1 day"), (7, "7 days"), (30, "30 days"), (0, "Forever")]
     private let transcriptPicker = NSPopUpButton()
     private let folderPath = note("")
+    private lazy var agents = AgentRows() // built with the window
     private let transcriptChoices = [(7, "1 week"), (30, "1 month"), (90, "3 months"), (182, "6 months"), (365, "1 year"), (730, "2 years"), (0, "Forever")]
 
     func show() {
@@ -104,6 +105,7 @@ final class Settings: NSObject {
         micPicker.selectItem(at: max(micPicker.itemArray.firstIndex { $0.representedObject as? String == Mic.choice } ?? 0, 0))
         keepPicker.selectItem(at: keepChoices.firstIndex { $0.0 == Meetings.keepDays } ?? 1)
         transcriptPicker.selectItem(at: transcriptChoices.firstIndex { $0.0 == Meetings.keepTranscriptDays } ?? 4)
+        agents.refresh()
     }
 
     private func makeWindow() -> NSWindow {
@@ -155,11 +157,15 @@ final class Settings: NSObject {
 
         for (_, title) in keepChoices { keepPicker.addItem(withTitle: title) }
         for (_, title) in transcriptChoices { transcriptPicker.addItem(withTitle: title) }
+        // Any other MCP client: the command to add by hand.
         let command = note(mcpCommand)
         command.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
         command.isSelectable = true
         let copy = FlatButton("Copy", height: 24, target: self, action: #selector(copyCommand))
         copy.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        let otherText = stack([label("Other apps"), note("Add it as a stdio MCP server in the app’s settings"), command], spacing: 1)
+        otherText.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let other = stack([iconTile("point.3.connected.trianglepath.dotted", .systemIndigo), otherText, copy], vertical: false, spacing: 10)
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         let icon = NSImageView(image: NSApp.applicationIconImage)
@@ -180,9 +186,7 @@ final class Settings: NSObject {
                 featureRow("folder.fill", "Meetings folder", folderPath, changeButton, tint: .systemCyan),
                 featureRow("clock.arrow.circlepath", "Keep recordings", note("Audio is then deleted for good"), picker(keepPicker, #selector(keepChanged)), tint: .systemBlue),
                 featureRow("doc.text", "Keep transcripts", note("Older transcripts are deleted for good"), picker(transcriptPicker, #selector(keepTranscriptsChanged)), tint: .systemTeal),
-            ]) + group("Agents", [
-                featureRow("point.3.connected.trianglepath.dotted", "MCP server", command, copy, tint: .systemIndigo),
-            ]) + group("System", [
+            ]) + group("Agents", [agentsIntro()] + agents.views + [other]) + group("System", [
                 featureRow("power", "Launch at login", note("Start Cryo when you log in"), login, tint: .systemGray),
             ]),
             spacing: 8)
@@ -203,10 +207,9 @@ final class Settings: NSObject {
         return w
     }
 
-    /// The stdio command any MCP client runs, pointing at this copy of Cryo.
+    /// The stdio command any MCP client runs.
     private var mcpCommand: String {
-        let path = Bundle.main.executablePath ?? "cryo"
-        return (path.contains(" ") ? "\"\(path)\"" : path) + " mcp"
+        (Agents.command.contains(" ") ? "\"\(Agents.command)\"" : Agents.command) + " mcp"
     }
 
     @objc private func chooseFile() {
