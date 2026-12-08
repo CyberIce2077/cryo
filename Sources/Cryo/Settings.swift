@@ -2,72 +2,12 @@ import AppKit
 import AVFoundation
 import ServiceManagement
 
-/// A dashed card that takes audio and video files dragged onto it.
-private final class DropZone: NSView {
-    var onDrop: ([URL]) -> Void = { _ in }
-    private let border = CAShapeLayer()
-    private var over = false { didSet { needsDisplay = true } }
-
-    init(_ content: NSView) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 10
-        layer?.addSublayer(border)
-        border.fillColor = nil
-        border.lineWidth = 1.5
-        border.lineDashPattern = [6, 4]
-        content.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(content)
-        NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
-            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-        ])
-        registerForDraggedTypes([.fileURL])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        layer?.backgroundColor = (over ? NSColor.controlAccentColor.withAlphaComponent(0.12) : .controlBackgroundColor).cgColor
-        border.strokeColor = (over ? NSColor.controlAccentColor : .separatorColor).cgColor
-    }
-
-    override func layout() {
-        super.layout()
-        border.path = CGPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), cornerWidth: 10, cornerHeight: 10, transform: nil)
-    }
-
-    private func files(_ info: NSDraggingInfo) -> [URL] {
-        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        return urls.filter { Meetings.media.contains($0.pathExtension.lowercased()) }
-    }
-
-    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation {
-        over = !files(info).isEmpty
-        return over ? .copy : []
-    }
-
-    override func draggingExited(_: NSDraggingInfo?) { over = false }
-
-    override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
-        over = false
-        let urls = files(info)
-        if !urls.isEmpty { onDrop(urls) }
-        return !urls.isEmpty
-    }
-}
-
 /// Lays its content out from the top, so the scrolling Settings window starts at the top.
 private final class TopDown: NSView {
     override var isFlipped: Bool { true }
 }
 
 final class Settings: NSObject {
-    var onImport: ([URL]) -> Void = { _ in }
     var onChange: () -> Void = {}
     /// The meetings folder changed: watch the new one.
     var onFolder: () -> Void = {}
@@ -133,15 +73,6 @@ final class Settings: NSObject {
             p.widthAnchor.constraint(equalToConstant: 180).isActive = true
             return p
         }
-
-        // Import: drop a file or choose one.
-        let choose = FlatButton("Choose File…", height: 24, target: self, action: #selector(chooseFile))
-        choose.widthAnchor.constraint(equalToConstant: 110).isActive = true
-        let hint = note("Cryo transcribes it and adds it to your meetings. Files you add to the Meetings folder are picked up too.")
-        hint.alignment = .center
-        let drop = DropZone(stack([symbol("square.and.arrow.down", size: 22), label("Drop audio or video here", weight: .medium), hint, choose],
-                                  spacing: 6, align: .centerX))
-        drop.onDrop = { [weak self] in self?.onImport($0) }
 
         // Permissions: "Allowed" with a check once granted, otherwise an Allow button.
         func permission(_ action: Selector) -> (allowed: NSView, allow: NSView, status: NSView) {
@@ -234,7 +165,7 @@ final class Settings: NSObject {
                            vertical: false, spacing: 12)
 
         let root = stack(
-            [header, sectionTitle("Import"), drop] + group("Permissions", [
+            [header] + group("Permissions", [
                 featureRow("mic.fill", "Microphone", note("Records your side of the meeting"), micStatus, tint: .systemRed),
                 featureRow("speaker.wave.2.fill", "System Audio Recording", note("Records the others on the call"), open, tint: .systemPurple),
             ], footer: permissionsFooter) + group("Recording", [
@@ -252,7 +183,7 @@ final class Settings: NSObject {
             ]),
             spacing: 8)
         root.setCustomSpacing(14, after: header)
-        root.edgeInsets = NSEdgeInsets(top: 40, left: 16, bottom: 16, right: 16) // clears the traffic lights
+        root.edgeInsets = NSEdgeInsets(top: 20, left: 16, bottom: 16, right: 16) // just clears the traffic lights
         for v in root.arrangedSubviews { v.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32).isActive = true }
         root.widthAnchor.constraint(equalToConstant: 420).isActive = true
 
@@ -291,15 +222,6 @@ final class Settings: NSObject {
     /// The stdio command any MCP client runs.
     private var mcpCommand: String {
         (Agents.command.contains(" ") ? "\"\(Agents.command)\"" : Agents.command) + " mcp"
-    }
-
-    @objc private func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.audio, .movie]
-        panel.beginSheetModal(for: window!) { [weak self] r in
-            if r == .OK { self?.onImport(panel.urls) }
-        }
     }
 
     /// While macOS's permission prompt is up, Cryo isn't the active app, and afterwards macOS goes back to the previous

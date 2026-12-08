@@ -64,9 +64,9 @@ enum Meetings {
         return f
     }()
 
-    /// "2026-12-08 1430", "2026-12-08 1430 Interview" for an imported file, plus " (2)" if that's taken.
-    static func newName(at date: Date = Date(), title: String? = nil) -> String {
-        let base = format.string(from: date) + (title.map { " " + $0 } ?? "")
+    /// "2026-12-08 1430", plus " (2)" if a meeting already started that minute.
+    static func newName() -> String {
+        let base = format.string(from: Date())
         let taken = Set(all().map(\.name))
         var name = base, n = 2
         while taken.contains(name) {

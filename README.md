@@ -31,7 +31,7 @@ Meeting note-takers send your calls to someone's cloud, join as a bot and charge
   ```
 
   "Me" is your microphone; "Speaker 1", "Speaker 2"… are the others, numbered per meeting.
-- **Transcribe files you already have.** Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into `~/Meetings` or onto the drop area in Settings, and it gets a transcript too.
+- **Transcribe files you already have.** Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into `~/Meetings`, and it gets a transcript too.
 - **`cryo mcp`** is a stdio MCP server, so Claude Code, Claude Desktop, Qwen Code, LM Studio, Cursor and other agents can list your meetings and read transcripts to write summaries, follow-ups and tasks.
 
 What keeps it simple:
@@ -82,7 +82,7 @@ The menu shows what Cryo records: your microphone by name, and System audio when
 
 Click a meeting, or **Meetings**, to open the meetings window: search all transcripts, filter by period (today, last 7 or 30 days, this year), read a transcript (speaker, time and text on one line) and find words in it with ⌘F or the magnifying glass, **Copy** it for pasting into an agent, play and pause the recording (with elapsed and total time), or select several and delete them (they go straight to the Trash).
 
-**Settings** has a drop area for importing audio and video, the two permissions, which microphone to record from, whether to record system audio (on by default; it's what brings in the other people on the call, but it also catches anything else your Mac plays), where meetings are kept (`~/Meetings` by default; Cryo warns you to move existing meetings over first, since it only looks in one folder), how long to keep recordings and transcripts, the command for connecting agents, and Launch at login.
+**Settings** has the two permissions, which microphone to record from, whether to record system audio (on by default; it's what brings in the other people on the call, but it also catches anything else your Mac plays), where meetings are kept (`~/Meetings` by default; Cryo warns you to move existing meetings over first, since it only looks in one folder), how long to keep recordings and transcripts, the command for connecting agents, and Launch at login.
 
 The first time, macOS asks for two permissions: **Microphone** for your side, and **System Audio Recording** for the other people on the call. If the others are missing from a transcript, check System Settings → Privacy & Security → Screen & System Audio Recording → System Audio Recording Only.
 

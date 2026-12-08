@@ -26,7 +26,6 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         tray.onSettings = { [weak self] in self?.settings.show() }
         tray.onOpen = { [weak self] in self?.browser.show(selecting: $0) }
         browser.onChange = { [weak self] in self?.refresh() }
-        settings.onImport = { [weak self] in self?.importFiles($0) }
         calls.onStart = { [weak self] in self?.record($0) }
         calls.onStop = { [weak self] in if self?.automatic == true { self?.stop(byHand: false) } }
         calls.start()
@@ -115,16 +114,6 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     }
 
     // MARK: Importing
-
-    private func importFiles(_ urls: [URL]) {
-        for url in urls {
-            if url.deletingLastPathComponent().standardizedFileURL == Meetings.folder.standardizedFileURL { continue } // the watcher has it
-            let created = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
-            enqueue(Meetings.newName(at: created, title: url.deletingPathExtension().lastPathComponent), source: url)
-        }
-        pickUpDroppedFiles()
-        next()
-    }
 
     private func watchFolder() {
         watcher?.cancel()
