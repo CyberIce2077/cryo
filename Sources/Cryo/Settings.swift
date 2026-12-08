@@ -61,6 +61,11 @@ private final class DropZone: NSView {
     }
 }
 
+/// Lays its content out from the top, so the scrolling Settings window starts at the top.
+private final class TopDown: NSView {
+    override var isFlipped: Bool { true }
+}
+
 final class Settings: NSObject {
     var onImport: ([URL]) -> Void = { _ in }
     var onChange: () -> Void = {}
@@ -76,6 +81,7 @@ final class Settings: NSObject {
     private let transcriptPicker = NSPopUpButton()
     private let folderPath = note("")
     private lazy var agents = AgentRows() // built with the window
+    private var appSwitches: [NSSwitch] = []
     private let transcriptChoices = [(7, "1 week"), (30, "1 month"), (90, "3 months"), (182, "6 months"), (365, "1 year"), (730, "2 years"), (0, "Forever")]
 
     func show() {
@@ -109,10 +115,10 @@ final class Settings: NSObject {
     }
 
     private func makeWindow() -> NSWindow {
-        func group(_ title: String, _ rows: [NSView]) -> [NSView] {
+        func group(_ title: String, _ rows: [NSView], footer: NSView? = nil) -> [NSView] {
             let body = stack(Array(rows.map { [$0, divider()] }.joined().dropLast()), spacing: 9)
             stretch(body)
-            return [sectionTitle(title), Card(body, inset: 10)]
+            return [sectionTitle(title), Card(body, inset: 10)] + (footer.map { [$0] } ?? [])
         }
         func picker(_ p: NSPopUpButton, _ action: Selector) -> NSPopUpButton {
             p.controlSize = .small
@@ -142,12 +148,53 @@ final class Settings: NSObject {
         micStatus.widthAnchor.constraint(equalToConstant: 84).isActive = true
         let open = FlatButton("Open", height: 24, target: self, action: #selector(openSystemAudio))
         open.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        let remove = NSButton(title: "Remove All Permissions…", target: self, action: #selector(removePermissions))
+        remove.isBordered = false
+        remove.font = .systemFont(ofSize: 12)
+        remove.contentTintColor = .systemRed
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let permissionsFooter = stack([spacer, remove], vertical: false)
+        permissionsFooter.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 4, right: 4)
 
         let system = NSSwitch()
         system.controlSize = .small
         system.state = Meetings.systemAudio ? .on : .off
         system.target = self
         system.action = #selector(toggleSystemAudio)
+
+        // Automatic recording: a master switch, then one per browser (each greyed while the master is off).
+        func toggle(_ on: Bool, _ action: Selector) -> NSSwitch {
+            let sw = NSSwitch()
+            sw.controlSize = .small
+            sw.state = on ? .on : .off
+            sw.target = self
+            sw.action = action
+            return sw
+        }
+        appSwitches = AutoRecord.apps.enumerated().map { i, app in
+            let sw = toggle(AutoRecord.isOn(app), #selector(toggleApp))
+            sw.tag = i
+            sw.isEnabled = AutoRecord.enabled
+            return sw
+        }
+        let appRows = zip(AutoRecord.apps, appSwitches).map { app, sw -> NSView in
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleIDs[0]) // later IDs are helpers
+            let missing = note("Not installed")
+            missing.isHidden = url != nil
+            let row = featureRow("globe", app.name, missing, sw, tint: .systemGray) as! NSStackView
+            if let url { // the browser's own icon in place of the tile
+                let image = NSWorkspace.shared.icon(forFile: url.path)
+                image.size = NSSize(width: 30, height: 30) // the icon's own padding leaves its shape tile-sized
+                let icon = NSImageView(image: image)
+                icon.imageScaling = .scaleNone
+                icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
+                icon.heightAnchor.constraint(equalToConstant: 24).isActive = true
+                row.arrangedSubviews[0].removeFromSuperview()
+                row.insertArrangedSubview(icon, at: 0)
+            }
+            return row
+        }
 
         let login = NSSwitch()
         login.controlSize = .small
@@ -179,10 +226,13 @@ final class Settings: NSObject {
             [header, sectionTitle("Import"), drop] + group("Permissions", [
                 featureRow("mic.fill", "Microphone", note("Records your side of the meeting"), micStatus, tint: .systemRed),
                 featureRow("speaker.wave.2.fill", "System Audio Recording", note("Records the others on the call · allow Cryo under System Audio Recording Only"), open, tint: .systemPurple),
-            ]) + group("Recording", [
+            ], footer: permissionsFooter) + group("Recording", [
                 featureRow("mic", "Record from", note("Your side of the meeting"), picker(micPicker, #selector(micChanged)), tint: .systemOrange),
                 featureRow("speaker.wave.2", "Record system audio", note("The others on the call, and anything else your Mac plays"), system, tint: .systemPurple),
-            ]) + group("Storage", [
+            ]) + group("Automatic recording", [
+                featureRow("record.circle", "Record calls automatically", note("Starts when a browser uses the microphone, stops when the call ends"),
+                           toggle(AutoRecord.enabled, #selector(toggleAutoRecord)), tint: .systemRed),
+            ] + appRows) + group("Storage", [
                 featureRow("folder.fill", "Meetings folder", folderPath, changeButton, tint: .systemCyan),
                 featureRow("clock.arrow.circlepath", "Keep recordings", note("Audio is then deleted for good"), picker(keepPicker, #selector(keepChanged)), tint: .systemBlue),
                 featureRow("doc.text", "Keep transcripts", note("Older transcripts are deleted for good"), picker(transcriptPicker, #selector(keepTranscriptsChanged)), tint: .systemTeal),
@@ -202,7 +252,27 @@ final class Settings: NSObject {
         w.isMovableByWindowBackground = true
         w.isReleasedWhenClosed = false
         w.backgroundColor = .windowBackgroundColor
-        w.contentView = root
+        // Taller than some screens, so it scrolls; the window is as tall as the content, up to the screen's height.
+        let doc = TopDown()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        root.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(root)
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = doc
+        NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo: doc.topAnchor), root.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+            root.leadingAnchor.constraint(equalTo: doc.leadingAnchor), root.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+        ])
+        w.contentView = scroll
+        root.layoutSubtreeIfNeeded()
+        let room = (NSScreen.main?.visibleFrame.height ?? 900) - 40
+        w.setContentSize(NSSize(width: 420, height: min(root.fittingSize.height, room)))
         w.center()
         return w
     }
@@ -310,6 +380,34 @@ final class Settings: NSObject {
     @objc private func toggleSystemAudio(_ sw: NSSwitch) {
         Meetings.systemAudio = sw.state == .on // takes effect from the next recording
         onChange()
+    }
+
+    @objc private func toggleAutoRecord(_ sw: NSSwitch) {
+        AutoRecord.enabled = sw.state == .on
+        for s in appSwitches { s.isEnabled = AutoRecord.enabled }
+        onChange()
+    }
+
+    @objc private func toggleApp(_ sw: NSSwitch) {
+        AutoRecord.set(AutoRecord.apps[sw.tag], on: sw.state == .on)
+        onChange()
+    }
+
+    @objc private func removePermissions() {
+        let alert = NSAlert()
+        alert.messageText = "Remove all permissions?"
+        alert.informativeText = "Cryo gives up Microphone and System Audio Recording access and quits. "
+            + "Open it again to allow them; you’ll be asked again when you next record."
+        alert.addButton(withTitle: "Remove and Quit").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window!) { r in
+            guard r == .alertFirstButtonReturn else { return }
+            // Without a bundle id, tccutil would reset every app's permissions.
+            if let id = Bundle.main.bundleIdentifier {
+                try? Process.run(URL(fileURLWithPath: "/usr/bin/tccutil"), arguments: ["reset", "All", id]).waitUntilExit()
+            }
+            NSApp.terminate(nil)
+        }
     }
 
     @objc private func toggleLogin(_ sw: NSSwitch) {

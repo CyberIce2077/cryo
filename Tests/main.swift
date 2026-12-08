@@ -207,5 +207,38 @@ assert(try! String(contentsOf: log, encoding: .utf8) == """
 
     """)
 
+// Recording calls on their own: a browser on the mic for 5 s starts, 30 s without one stops.
+func browser(_ id: String, safari: Bool = false) -> String? { AutoRecord.app(for: id) { $0 == "com.apple.Safari" && safari }?.name }
+assert(browser("com.google.Chrome.helper") == "Chrome" && browser("org.mozilla.firefox") == "Firefox" && browser("com.brave.Browser.helper") == "Brave")
+assert(browser("com.microsoft.edgemac.helper") == "Edge" && browser("com.google.ChromeRemoteDesktop") == nil && browser("us.zoom.xos") == nil)
+assert(browser("com.apple.WebKit.GPU") == nil && browser("com.apple.WebKit.GPU", safari: true) == "Safari") // WebKit counts only with Safari open
+let t0 = Date(), both: Set = ["Chrome", "Safari"]
+func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+var rule = CallRule()
+assert(rule.update(running: ["Chrome"], on: both, now: at(0)) == nil)
+assert(rule.update(running: [], on: both, now: at(2)) == nil) // a blip
+assert(rule.update(running: ["Chrome"], on: both, now: at(3)) == nil)
+assert(rule.update(running: ["Chrome"], on: both, now: at(7)) == nil) // 4 s since it came back
+assert(rule.update(running: ["Chrome"], on: both, now: at(8)) == .start("Chrome"))
+assert(rule.update(running: ["Chrome"], on: both, now: at(9)) == nil && rule.recording)
+assert(rule.update(running: [], on: both, now: at(10)) == nil)
+assert(rule.update(running: [], on: both, now: at(39)) == nil)
+assert(rule.update(running: ["Chrome"], on: both, now: at(39.5)) == nil) // back within 30 s: keeps recording
+assert(rule.update(running: [], on: both, now: at(40)) == nil)
+assert(rule.update(running: [], on: both, now: at(69)) == nil)
+assert(rule.update(running: [], on: both, now: at(70)) == .stop && !rule.recording)
+assert(rule.update(running: [], on: both, now: at(200)) == nil)
+var switches = CallRule()
+assert(switches.update(running: ["Chrome"], on: ["Safari"], now: at(0)) == nil && switches.update(running: ["Chrome"], on: ["Safari"], now: at(60)) == nil) // app off
+assert(switches.update(running: ["Chrome", "Safari"], on: [], now: at(61)) == nil && switches.update(running: ["Chrome", "Safari"], on: [], now: at(90)) == nil) // all off
+assert(switches.update(running: ["Chrome", "Safari"], on: both, now: at(91)) == .start("Chrome")) // turned on mid-call: on the mic longest
+var hand = CallRule()
+assert(hand.update(running: ["Safari"], on: both, now: at(0)) == nil && hand.update(running: ["Safari"], on: both, now: at(5)) == .start("Safari"))
+hand.stoppedByHand()
+assert(hand.update(running: ["Safari"], on: both, now: at(60)) == nil) // same call: not again
+assert(hand.update(running: [], on: both, now: at(61)) == nil) // call over
+assert(hand.update(running: ["Safari"], on: both, now: at(62)) == nil)
+assert(hand.update(running: ["Safari"], on: both, now: at(67)) == .start("Safari")) // the next call
+
 try? FileManager.default.removeItem(at: root)
 print("ok")

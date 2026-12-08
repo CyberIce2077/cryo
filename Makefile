@@ -63,7 +63,7 @@ cert:
 # The parts that need no audio or models: transcript assembly, the meetings folder, the MCP tools, the transcript view.
 check:
 	mkdir -p build
-	swiftc -swift-version 5 -target arm64-apple-macos14.2 $(addprefix Sources/Cryo/,Transcript.swift Meetings.swift MCP.swift Browser.swift UI.swift Index.swift Player.swift Agents.swift) Tests/main.swift -o build/check
+	swiftc -swift-version 5 -target arm64-apple-macos14.2 $(addprefix Sources/Cryo/,Transcript.swift Meetings.swift MCP.swift Browser.swift UI.swift Index.swift Player.swift Agents.swift Mic.swift CallWatch.swift) Tests/main.swift -o build/check
 	build/check
 
 clean:

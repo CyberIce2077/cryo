@@ -7,6 +7,8 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     private let settings = Settings()
     private var recorder: Recorder?
     private var recording: (name: String, since: Date)?
+    private let calls = CallWatch()
+    private var automatic = false // started because a browser took the mic: only these stop on their own
     private let browser = Browser()
     /// Waiting to be transcribed, oldest first. `source` is a file to import; recordings already have their tracks.
     private var queue: [(name: String, source: URL?)] = []
@@ -25,6 +27,9 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         tray.onOpen = { [weak self] in self?.browser.show(selecting: $0) }
         browser.onChange = { [weak self] in self?.refresh() }
         settings.onImport = { [weak self] in self?.importFiles($0) }
+        calls.onStart = { [weak self] in self?.record($0) }
+        calls.onStop = { [weak self] in if self?.automatic == true { self?.stop(byHand: false) } }
+        calls.start()
         settings.onChange = { [weak self] in self?.refresh() }
         Mic.observe { [weak self] in // a headset plugged in: the menu and Settings show the new mic right away
             self?.refresh()
@@ -35,6 +40,9 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
             self?.pickUpDroppedFiles()
         }
         UNUserNotificationCenter.current().delegate = self
+        UNUserNotificationCenter.current().setNotificationCategories([
+            UNNotificationCategory(identifier: "recording", actions: [UNNotificationAction(identifier: "stop", title: "Stop")], intentIdentifiers: []),
+        ])
         Meetings.purgeAudio()
         Meetings.purgeTranscripts()
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
@@ -67,12 +75,13 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
 
     // MARK: Recording
 
-    private func record() {
+    /// `app`: started on its own because that browser took the mic for a call.
+    private func record(_ app: AutoRecord.App? = nil) {
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async { [self] in
                 guard granted else {
                     show(problem: "Cryo needs the microphone. Turn it on in System Settings → Privacy & Security → Microphone.")
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+                    if app == nil { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!) }
                     return
                 }
                 guard recorder == nil else { return }
@@ -81,6 +90,8 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
                 do {
                     recorder = try Recorder(into: Meetings.pending.appendingPathComponent(name), systemAudio: Meetings.systemAudio)
                     recording = (name, Date())
+                    automatic = app != nil
+                    if let app { notify("recording-started", "Recording started", "\(app.name) is using the microphone", category: "recording") }
                     if problem { status = nil; problem = false }
                     refresh()
                 } catch {
@@ -91,7 +102,10 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         }
     }
 
-    private func stop() {
+    private func stop(byHand: Bool = true) {
+        if automatic, byHand { calls.stoppedByHand() } // not again until the browser lets go of the mic
+        automatic = false
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["recording-started"])
         recorder?.stop()
         recorder = nil
         if let name = recording?.name { enqueue(name) }
@@ -182,27 +196,31 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
                 } else {
                     status = nil
                     refresh()
-                    notify(job.name)
+                    let details = Meetings.all().first { $0.name == job.name }.map { " · " + $0.details } ?? ""
+                    notify(job.name, "Transcript ready", Meetings.title(job.name) + details, info: ["name": job.name])
                 }
                 next()
             }
         }
     }
 
-    private func notify(_ name: String) {
+    private func notify(_ id: String, _ title: String, _ body: String, category: String = "", info: [String: String] = [:]) {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert]) { granted, _ in
             guard granted else { return }
             let content = UNMutableNotificationContent()
-            content.title = "Transcript ready"
-            content.body = Meetings.title(name) + (Meetings.all().first { $0.name == name }.map { " · " + $0.details } ?? "")
-            content.userInfo = ["name": name]
-            center.add(UNNotificationRequest(identifier: name, content: content, trigger: nil))
+            content.title = title
+            content.body = body
+            content.categoryIdentifier = category
+            content.userInfo = info
+            center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
         }
     }
 
     func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        if let name = response.notification.request.content.userInfo["name"] as? String {
+        if response.actionIdentifier == "stop", automatic {
+            stop()
+        } else if let name = response.notification.request.content.userInfo["name"] as? String {
             browser.show(selecting: Meetings.folder.appendingPathComponent(name + ".md"))
         }
         done()
