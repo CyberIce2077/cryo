@@ -1,0 +1,159 @@
+import Foundation
+
+// `make check`: transcript assembly, the meeting folder and the MCP tools, without audio or models.
+
+func w(_ text: String, _ start: Double) -> Word { Word(text: text, start: start, end: start + 0.3) }
+
+// Call audio split by the diarizer; the mic hears me, plus an echo of speaker B through the laptop speakers.
+let call = [w("Hi", 0), w("all.", 0.4), w("Thanks", 5), w("Ann.", 5.4), w("Bye.", 9)]
+let segments = [Segment(speaker: "S7", start: 0, end: 1), Segment(speaker: "S2", start: 4.9, end: 6), Segment(speaker: "S7", start: 8.8, end: 9.5)]
+let mic = [w("Hello,", 2), w("Ann", 2.4), w("here.", 2.8), w("thanks", 5.1), w("Ann", 5.5)]
+let turns = Transcript.turns(me: mic, others: call, segments: segments)
+assert(turns.map(\.speaker) == ["Speaker 1", "Me", "Speaker 2", "Speaker 1"], "\(turns.map(\.speaker))")
+assert(turns.map(\.text) == ["Hi all.", "Hello, Ann here.", "Thanks Ann.", "Bye."], "\(turns.map(\.text))")
+assert(Transcript.speaker(of: w("x", 3), in: segments) == "S2") // in a gap: the nearer segment
+
+// I start talking right after the echo ends, with no pause: my words stay, the echo goes, and so do misheard echo bits.
+let tight = Transcript.turns(me: [w("hi", 0.1), w("ol", 0.5), w("Sure.", 0.9), w("Go", 1.3)], others: [w("Hi", 0), w("all.", 0.4)], segments: [])
+assert(tight.map(\.text) == ["Hi all.", "Sure. Go"], "\(tight.map(\.text))")
+assert(Transcript.group([(w("a", 0), "Me"), (w("b", 3), "Me")]).count == 2) // a pause starts a new turn
+
+let md = Transcript.markdown(title: "Meeting", duration: 3725, turns: turns)
+assert(md.hasPrefix("# Meeting\n\n1 h 02 min · 3 speakers\n\n**Speaker 1** [00:00:00]: Hi all.\n\n**Me** [00:00:02]: Hello, Ann here."), md)
+assert(Transcript.markdown(title: "M", duration: 20, turns: []).contains("1 min · 0 speakers\n\nNo speech was detected."))
+let shown = Browser.render(md).string
+assert(shown.hasPrefix("Meeting\n1 h 02 min · 3 speakers\nSpeaker 1\t00:00:00\tHi all.\nMe\t00:00:02\tHello, Ann here.\n") && !shown.contains("**"), shown)
+
+// The folder: listing, names, and the one-week audio limit.
+let root = FileManager.default.temporaryDirectory.appendingPathComponent("cryo-check-\(UUID().uuidString)")
+let folder = root.appendingPathComponent("Meetings"), pending = root.appendingPathComponent("Recordings")
+try! FileManager.default.createDirectory(at: pending.appendingPathComponent("2026-12-08 1500"), withIntermediateDirectories: true)
+try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+try! md.write(to: folder.appendingPathComponent("2026-12-08 1430.md"), atomically: true, encoding: .utf8)
+for f in ["2026-12-08 1430.m4a", "2026-11-30 0900.m4a", "2026-11-30 0900.md", "holiday.mov", "notes.md", ".DS_Store", "photo.jpg"] {
+    FileManager.default.createFile(atPath: folder.appendingPathComponent(f).path, contents: Data())
+}
+let all = Meetings.all(in: folder, pending: pending)
+func find(_ name: String) -> Meeting { all.first { $0.name == name }! }
+assert(Set(all.map(\.name)) == ["2026-12-08 1500", "2026-12-08 1430", "2026-11-30 0900", "holiday", "notes"], "\(all.map(\.name))")
+assert(find("2026-12-08 1500").details == "Waiting for transcription" && find("2026-12-08 1500").transcript == nil)
+assert(find("2026-12-08 1430").details == "1 h 02 min · 3 speakers" && find("2026-12-08 1430").audio != nil)
+assert(abs(Meetings.deletion(of: find("2026-12-08 1430"), days: 7)!.timeIntervalSinceNow - 7 * 86400) < 60) // a week after it landed
+assert(Meetings.deletion(of: find("2026-12-08 1430"), days: 0) == nil) // kept forever
+assert(Meetings.deletion(of: find("holiday"), days: 7) == nil) // no transcript yet: kept until it has one
+assert(Meetings.left(6.5 * 86400) == "6 days" && Meetings.left(86400) == "1 day" && Meetings.left(5 * 3600 + 60) == "5 h" && Meetings.left(600) == "< 1 h")
+assert(find("holiday").details == "Not transcribed" && find("holiday").audio?.lastPathComponent == "holiday.mov") // dropped in: gets picked up
+let week = Date().addingTimeInterval(7 * 86400 + 60)
+assert(Meetings.purgeAudio(in: folder, pending: pending, days: 7, now: Date()).isEmpty) // nothing is a week old yet
+assert(Meetings.purgeAudio(in: folder, pending: pending, days: 0, now: week).isEmpty) // "Forever"
+try! "# x\n\n1 min · 1 speaker\n".write(to: folder.appendingPathComponent("holiday.md"), atomically: true, encoding: .utf8)
+assert(Set(Meetings.purgeAudio(in: folder, pending: pending, days: 7, now: week)) == ["2026-11-30 0900.m4a", "2026-12-08 1430.m4a", "holiday.mov"])
+assert(FileManager.default.fileExists(atPath: folder.appendingPathComponent("holiday.md").path)) // transcripts stay
+assert(Meetings.title("2026-12-08 1430 Interview").hasSuffix(" · Interview") && Meetings.title("holiday") == "holiday")
+
+// MCP: list, read, and no way out of the folder.
+func call(_ tool: String, _ args: JSON) -> JSON {
+    let reply = MCP.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": tool, "arguments": args]], folder: folder, pending: pending)!
+    return reply["result"] as! JSON
+}
+func text(_ r: JSON) -> String { ((r["content"] as! [JSON])[0]["text"] as! String) }
+let listed = try! JSONSerialization.jsonObject(with: Data(text(call("list_meetings", [:])).utf8)) as! [JSON]
+assert(listed.count == 5 && listed.contains { $0["name"] as? String == "2026-12-08 1430" && $0["transcript_ready"] as? Bool == true })
+assert((try! JSONSerialization.jsonObject(with: Data(text(call("list_meetings", ["limit": 2])).utf8)) as! [JSON]).count == 2)
+assert(text(call("get_transcript", ["name": "2026-12-08 1430"])) == md)
+assert(call("get_transcript", ["name": "2026-12-08 1500"])["isError"] as? Bool == true)
+assert(call("get_transcript", ["name": "../../.ssh/id_rsa"])["isError"] as? Bool == true)
+let tools = MCP.handle(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])!["result"] as! JSON
+assert((tools["tools"] as! [JSON]).count == 3)
+assert(MCP.handle(["jsonrpc": "2.0", "method": "notifications/initialized"]) == nil)
+
+// Transcripts past the limit go with their audio; recent ones and recordings still waiting stay.
+for f in ["2025-06-01 1000.md", "2025-06-01 1000.m4a", "2025-06-02 1000.md", "2026-12-01 1000.md", "2026-12-01 1000.m4a"] {
+    FileManager.default.createFile(atPath: folder.appendingPathComponent(f).path, contents: Data())
+}
+try! FileManager.default.createDirectory(at: pending.appendingPathComponent("2025-06-02 1000"), withIntermediateDirectories: true)
+func exists(_ f: String) -> Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(f).path) }
+let dec9 = Meetings.date(of: "2026-12-09 0000")!
+assert(Meetings.purgeTranscripts(in: folder, pending: pending, days: 0, now: .distantFuture).isEmpty) // "Forever"
+assert(Meetings.purgeTranscripts(in: folder, pending: pending, days: 365, now: dec9) == ["2025-06-01 1000.m4a", "2025-06-01 1000.md"])
+assert(exists("2026-12-01 1000.md") && exists("2026-12-01 1000.m4a") && exists("2026-12-08 1430.md")) // recent: kept
+assert(exists("2025-06-02 1000.md")) // waiting: untouched
+
+// Order: undated meetings count from when they were added to the folder, so one put back after deleting goes on top.
+let order = root.appendingPathComponent("Order"), none = root.appendingPathComponent("None"), away = root.appendingPathComponent("Away")
+for d in [order, away] { try! FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+for name in ["first", "second"] {
+    for ext in ["mov", "md"] { FileManager.default.createFile(atPath: order.appendingPathComponent("\(name).\(ext)").path, contents: Data("x".utf8)) }
+    Thread.sleep(forTimeInterval: 1.1) // the folder's "date added" has one-second steps
+}
+assert(Meetings.all(in: order, pending: none).map(\.name) == ["second", "first"])
+for ext in ["mov", "md"] { // delete and put back
+    try! FileManager.default.moveItem(at: order.appendingPathComponent("first.\(ext)"), to: away.appendingPathComponent("first.\(ext)"))
+    try! FileManager.default.moveItem(at: away.appendingPathComponent("first.\(ext)"), to: order.appendingPathComponent("first.\(ext)"))
+}
+assert(Meetings.all(in: order, pending: none).map(\.name) == ["first", "second"])
+Thread.sleep(forTimeInterval: 1.1)
+FileManager.default.createFile(atPath: order.appendingPathComponent("2026-12-08 1202.md").path, contents: Data("x".utf8)) // a recording, done last
+assert(Meetings.all(in: order, pending: none).first?.name == "2026-12-08 1202") // arrived last: on top, whatever its name says
+assert(Meetings.all(in: order, pending: none).first?.date == Meetings.date(of: "2026-12-08 1202")) // its own date stays the recording's
+try! FileManager.default.removeItem(at: order.appendingPathComponent("2026-12-08 1202.md"))
+let first = { Meetings.all(in: order, pending: none).first { $0.name == "first" }! }
+assert(!Meetings.stale(first())) // put back together: the transcript still matches
+let later = Date().addingTimeInterval(120)
+try! FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: order.appendingPathComponent("first.mov").path)
+assert(Meetings.stale(first())) // the recording changed after it was transcribed: transcribe it again
+
+// Search: a full-text index of the turns, kept in step with the folder.
+Index.url = root.appendingPathComponent("index.sqlite")
+let notes = root.appendingPathComponent("Search")
+try! FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+func note(_ name: String, _ turns: [(String, String, String)]) {
+    let body = turns.map { "**\($0.0)** [\($0.1)]: \($0.2)" }.joined(separator: "\n\n")
+    try! "# Meeting\n\n10 min · 2 speakers\n\n\(body)\n".write(to: notes.appendingPathComponent("\(name).md"), atomically: true, encoding: .utf8)
+}
+note("2026-11-02 1000", [("Me", "00:00:05", "Let's plan the release for Friday."), ("Speaker 1", "00:01:10", "I deployed the staging build yesterday."),
+                         ("Speaker 2", "00:02:00", "Budget review is next.")])
+note("2026-12-01 0900", [("Me", "00:00:10", "Deploying today, deploy everything, we keep deploying."), ("Speaker 1", "00:05:00", "Lunch?")])
+assert(Index.search("deploy").isEmpty && !FileManager.default.fileExists(atPath: Index.url.path)) // searching never builds it
+let built = Index.sync(folder: notes)
+assert(built.added == 2 && built.updated == 0 && built.removed == 0)
+assert(!Index.sync(folder: notes).any) // nothing changed
+let deploy = Index.search("deploy")
+assert(deploy.map(\.meeting) == ["2026-12-01 0900", "2026-11-02 1000"], "\(deploy.map(\.meeting))") // stemmed, most matches first
+assert(deploy[1].speaker == "Speaker 1" && deploy[1].time == "00:01:10" && deploy[1].snippet == "I [deployed] the staging build yesterday.", deploy[1].snippet)
+assert(deploy[1].date == Meetings.date(of: "2026-11-02 1000"))
+assert(Index.search("deploy", speaker: "Speaker 1").map(\.time) == ["00:01:10"])
+assert(Index.search("deploy", from: Meetings.date(of: "2026-11-30 0000")).map(\.meeting) == ["2026-12-01 0900"])
+assert(Index.search("deploy", to: Meetings.date(of: "2026-11-30 0000")).map(\.meeting) == ["2026-11-02 1000"])
+assert(Index.search("\"staging build\"").count == 1 && Index.search("\"build staging\"").isEmpty) // phrases
+assert(Index.search("lunch OR budget").count == 2 && Index.search("deploy NOT staging").count == 1)
+assert(Index.search("me").isEmpty) // speaker labels aren't searched as text
+assert(Index.search("\"deploy").count == 2 && Index.search("deploy-staging (").isEmpty) // not FTS5 syntax: plain words
+assert(Index.meetings(matching: "budg") == ["2026-11-02 1000"] && Index.meetings(matching: "deplo frid").isEmpty)
+note("2026-11-02 1000", [("Me", "00:00:05", "Pizza for lunch.")]) // edited: read again
+try! FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: notes.appendingPathComponent("2026-11-02 1000.md").path)
+assert(Index.sync(folder: notes).updated == 1)
+assert(Index.search("budget").isEmpty && Index.search("pizza").map(\.meeting) == ["2026-11-02 1000"] && Index.search("lunch").count == 2)
+try! FileManager.default.removeItem(at: notes.appendingPathComponent("2026-11-02 1000.md")) // deleted: gone from the index
+assert(Index.sync(folder: notes).removed == 1)
+assert(Index.search("lunch").map(\.meeting) == ["2026-12-01 0900"] && Index.meetings(matching: "pizza").isEmpty)
+try! Data("not a database".utf8).write(to: Index.url) // damaged: rebuilt
+Index.sync(folder: notes)
+assert(Index.search("deploying").count == 1)
+
+// MCP: search, then read around a hit.
+func ask(_ tool: String, _ args: JSON) -> JSON {
+    MCP.handle(["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": tool, "arguments": args]], folder: notes, pending: none)!["result"] as! JSON
+}
+let hits = try! JSONSerialization.jsonObject(with: Data(text(ask("search_transcripts", ["query": "deploy", "from": "2026-12-01", "to": "2026-12-01"])).utf8)) as! [JSON]
+assert(hits.count == 1 && hits[0]["meeting"] as? String == "2026-12-01 0900" && hits[0]["speaker"] as? String == "Me"
+    && hits[0]["time"] as? String == "00:00:10" && (hits[0]["snippet"] as? String)?.contains("[Deploying]") == true
+    && hits[0]["start"] as? String == MCP.iso.string(from: Meetings.date(of: "2026-12-01 0900")!), "\(hits)")
+assert(text(ask("search_transcripts", ["query": "deploy", "to": "2026-11-30"])) == "[]")
+assert(ask("search_transcripts", ["query": "deploy", "from": "Dec 1"])["isError"] as? Bool == true)
+assert(text(ask("get_transcript", ["name": "2026-12-01 0900", "from": "01:00", "to": "00:05:00"])) == "# Meeting\n\n10 min · 2 speakers\n\n**Speaker 1** [00:05:00]: Lunch?\n")
+assert(text(ask("get_transcript", ["name": "2026-12-01 0900", "to": "00:00:10"])).hasSuffix("2 speakers\n\n**Me** [00:00:10]: Deploying today, deploy everything, we keep deploying.\n"))
+assert(ask("get_transcript", ["name": "2026-12-01 0900", "from": "ten"])["isError"] as? Bool == true)
+
+try? FileManager.default.removeItem(at: root)
+print("ok")

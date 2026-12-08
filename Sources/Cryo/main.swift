@@ -1,0 +1,250 @@
+import AppKit
+import AVFoundation
+import UserNotifications
+
+final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    private let tray = Tray()
+    private let settings = Settings()
+    private var recorder: Recorder?
+    private var recording: (name: String, since: Date)?
+    private let browser = Browser()
+    /// Waiting to be transcribed, oldest first. `source` is a file to import; recordings already have their tracks.
+    private var queue: [(name: String, source: URL?)] = []
+    private var current: String?
+    private var failed: Set<String> = [] // not retried until the next launch, so a bad file can't loop
+    private var status: String?
+    private var problem = false
+    private var watcher: DispatchSourceFileSystemObject?
+    private var scan: DispatchWorkItem?
+    private let indexing = DispatchQueue(label: "cryo.index", qos: .utility)
+
+    func applicationDidFinishLaunching(_: Notification) {
+        tray.onRecord = { [weak self] in self?.record() }
+        tray.onStop = { [weak self] in self?.stop() }
+        tray.onSettings = { [weak self] in self?.settings.show() }
+        tray.onOpen = { [weak self] in self?.browser.show(selecting: $0) }
+        browser.onChange = { [weak self] in self?.refresh() }
+        settings.onImport = { [weak self] in self?.importFiles($0) }
+        settings.onChange = { [weak self] in self?.refresh() }
+        settings.onFolder = { [weak self] in
+            self?.watchFolder()
+            self?.pickUpDroppedFiles()
+        }
+        UNUserNotificationCenter.current().delegate = self
+        Meetings.purgeAudio()
+        Meetings.purgeTranscripts()
+        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+            Meetings.purgeAudio()
+            Meetings.purgeTranscripts()
+            self?.refresh()
+        }
+        // Recordings left behind by a quit or crash mid-meeting get transcribed now.
+        for m in Meetings.all().reversed() where m.waiting { enqueue(m.name) }
+        watchFolder()
+        pickUpDroppedFiles(index: false) // a fast launch: the index catches up with the next change in the folder
+        refresh()
+        next()
+    }
+
+    func applicationWillTerminate(_: Notification) {
+        recorder?.stop() // finishes the files; the next launch transcribes them
+    }
+
+    private func refresh() {
+        tray.update(recording: recording?.since, transcribing: current, status: status, problem: problem, meetings: Meetings.all())
+    }
+
+    private func show(problem message: String) {
+        status = message
+        problem = true
+        refresh()
+    }
+
+    // MARK: Recording
+
+    private func record() {
+        AVCaptureDevice.requestAccess(for: .audio) { granted in
+            DispatchQueue.main.async { [self] in
+                guard granted else {
+                    show(problem: "Cryo needs the microphone. Turn it on in System Settings → Privacy & Security → Microphone.")
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+                    return
+                }
+                guard recorder == nil else { return }
+                Player.shared.stop() // system audio is recorded too, so a recording still playing would end up in this one
+                let name = Meetings.newName()
+                do {
+                    recorder = try Recorder(into: Meetings.pending.appendingPathComponent(name), systemAudio: Meetings.systemAudio)
+                    recording = (name, Date())
+                    if problem { status = nil; problem = false }
+                    refresh()
+                } catch {
+                    try? FileManager.default.removeItem(at: Meetings.pending.appendingPathComponent(name))
+                    show(problem: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func stop() {
+        recorder?.stop()
+        recorder = nil
+        if let name = recording?.name { enqueue(name) }
+        recording = nil
+        refresh()
+        next()
+    }
+
+    // MARK: Importing
+
+    private func importFiles(_ urls: [URL]) {
+        for url in urls {
+            if url.deletingLastPathComponent().standardizedFileURL == Meetings.folder.standardizedFileURL { continue } // the watcher has it
+            let created = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
+            enqueue(Meetings.newName(at: created, title: url.deletingPathExtension().lastPathComponent), source: url)
+        }
+        pickUpDroppedFiles()
+        next()
+    }
+
+    private func watchFolder() {
+        watcher?.cancel()
+        try? FileManager.default.createDirectory(at: Meetings.folder, withIntermediateDirectories: true)
+        let fd = open(Meetings.folder.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in self?.pickUpDroppedFiles(after: 1) }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watcher = source
+    }
+
+    /// Audio and video without a transcript, or replaced since, get one. A file still being copied in (changed in the
+    /// last few seconds) is left for a later look. Any change in the folder (a transcript written, re-done, deleted,
+    /// cleaned up or edited) also updates the search index, in the background.
+    private func pickUpDroppedFiles(after delay: Double = 0, index: Bool = true) {
+        scan?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            var copying = false
+            for m in Meetings.all() where (m.transcript == nil || Meetings.stale(m)) && !m.waiting && !failed.contains(m.name) {
+                guard let file = m.audio else { continue }
+                let changed = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                if Date().timeIntervalSince(changed) < 3 { copying = true } else { enqueue(m.name, source: file) }
+            }
+            if copying { pickUpDroppedFiles(after: 3) }
+            if index { indexing.async { Index.sync() } }
+            refresh()
+            next()
+        }
+        scan = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    // MARK: Transcribing
+
+    private func enqueue(_ name: String, source: URL? = nil) {
+        guard current != name, !queue.contains(where: { $0.name == name }) else { return }
+        queue.append((name, source))
+    }
+
+    /// One at a time, in order.
+    private func next() {
+        guard current == nil, !queue.isEmpty else { return }
+        let job = queue.removeFirst()
+        current = job.name
+        status = "Transcribing…"
+        problem = false
+        refresh()
+        Task {
+            var failure: String?
+            do {
+                try await Transcriber.run(job.name, source: job.source) { message in
+                    DispatchQueue.main.async { [self] in
+                        guard current != nil, !problem, status != message else { return } // download progress fires often
+                        status = message
+                        refresh()
+                    }
+                }
+            } catch {
+                failure = "Couldn't transcribe \(Meetings.title(job.name)): \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async { [self] in
+                current = nil
+                if let failure {
+                    failed.insert(job.name)
+                    show(problem: failure + " Cryo tries again the next time it starts.")
+                } else {
+                    status = nil
+                    refresh()
+                    notify(job.name)
+                }
+                next()
+            }
+        }
+    }
+
+    private func notify(_ name: String) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Transcript ready"
+            content.body = Meetings.title(name) + (Meetings.all().first { $0.name == name }.map { " · " + $0.details } ?? "")
+            content.userInfo = ["name": name]
+            center.add(UNNotificationRequest(identifier: name, content: content, trigger: nil))
+        }
+    }
+
+    func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        if let name = response.notification.request.content.userInfo["name"] as? String {
+            browser.show(selecting: Meetings.folder.appendingPathComponent(name + ".md"))
+        }
+        done()
+    }
+
+    func userNotificationCenter(_: UNUserNotificationCenter, willPresent _: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner])
+    }
+}
+
+// One binary, two jobs: `cryo mcp` serves transcripts to agents over stdio, anything else runs the menu bar app.
+switch CommandLine.arguments.dropFirst().first {
+case "mcp":
+    MCP.run()
+case "--help", "-h", "help":
+    print("""
+    Cryo \(version)
+      cryo        run the menu bar app
+      cryo mcp    run the MCP server on stdin/stdout so agents can read your meeting transcripts
+    """)
+default:
+    // pkill, `make install`, upgrades and logout send SIGTERM; quit properly so a recording's files get finished.
+    signal(SIGTERM, SIG_IGN)
+    let sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    sigterm.setEventHandler { NSApp.terminate(nil) }
+    sigterm.resume()
+    let app = NSApplication.shared
+    // Cryo has no menu bar of its own, but its windows still need the standard shortcuts: copy and paste, select all,
+    // find (⌘F, ⌘G, ⇧⌘G) and close.
+    let edit = NSMenu(title: "Edit")
+    for (title, action, key, tag) in [
+        ("Undo", Selector(("undo:")), "z", 0), ("Redo", Selector(("redo:")), "Z", 0),
+        ("Cut", #selector(NSText.cut(_:)), "x", 0), ("Copy", #selector(NSText.copy(_:)), "c", 0),
+        ("Paste", #selector(NSText.paste(_:)), "v", 0), ("Select All", #selector(NSText.selectAll(_:)), "a", 0),
+        ("Find…", #selector(NSTextView.performFindPanelAction(_:)), "f", NSTextFinder.Action.showFindInterface.rawValue),
+        ("Find Next", #selector(NSTextView.performFindPanelAction(_:)), "g", NSTextFinder.Action.nextMatch.rawValue),
+        ("Find Previous", #selector(NSTextView.performFindPanelAction(_:)), "G", NSTextFinder.Action.previousMatch.rawValue),
+        ("Close", #selector(NSWindow.performClose(_:)), "w", 0),
+    ] as [(String, Selector, String, Int)] {
+        edit.addItem(withTitle: title, action: action, keyEquivalent: key).tag = tag
+    }
+    let menu = NSMenu()
+    menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+    app.mainMenu = menu
+    let delegate = App()
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)
+    app.run()
+}

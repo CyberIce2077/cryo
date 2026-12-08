@@ -1,0 +1,299 @@
+import AppKit
+
+/// Cryo's meetings window: a filterable list on the left, the selected transcript on the right.
+/// Copy puts the Markdown on the clipboard, ready to paste into an agent.
+final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+    var onChange: () -> Void = {}
+    private var window: NSWindow?
+    private let table = List()
+    private let search = NSSearchField()
+    private let period = NSPopUpButton()
+    private let text = NSTextView.scrollableTextView()
+    private var all: [Meeting] = [], shown: [Meeting] = []
+    private lazy var trash = FlatButton("Delete", symbol: "trash", height: 28, target: self, action: #selector(remove))
+    private lazy var reveal = FlatButton("Show in Finder", symbol: "folder", height: 28, target: self, action: #selector(showInFinder))
+    private lazy var play = FlatButton("Play", symbol: "play.fill", height: 28, target: self, action: #selector(playAudio))
+    private lazy var pause = FlatButton("Pause", symbol: "pause.fill", height: 28, target: self, action: #selector(playAudio))
+    private let time = label("", size: 11, color: .secondaryLabelColor) // elapsed / total, while it's loaded in the player
+    private lazy var find = FlatButton("", symbol: "magnifyingglass", height: 28, target: self, action: #selector(performFindPanelAction(_:)))
+    private lazy var copy = FlatButton("Copy", symbol: "doc.on.doc", primary: true, height: 28, target: self, action: #selector(copyTranscript))
+
+    func show(selecting md: URL?) {
+        let window = self.window ?? make()
+        self.window = window
+        all = Meetings.all() // the app keeps the search index in sync in the background
+        if md != nil {
+            search.stringValue = ""
+            period.selectItem(at: 0)
+        }
+        filter()
+        if let name = md?.deletingPathExtension().lastPathComponent, let row = shown.firstIndex(where: { $0.name == name }) {
+            table.selectRowIndexes([row], byExtendingSelection: false)
+        } else if table.selectedRow < 0, !shown.isEmpty {
+            table.selectRowIndexes([0], byExtendingSelection: false)
+        }
+        table.scrollRowToVisible(max(table.selectedRow, 0))
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+    }
+
+    private func make() -> NSWindow {
+        search.placeholderString = "Search"
+        search.target = self
+        search.action = #selector(filter)
+        period.addItems(withTitles: ["All time", "Today", "Last 7 days", "Last 30 days", "This year"])
+        period.target = self
+        period.action = #selector(filter)
+        period.setContentHuggingPriority(.required, for: .horizontal)
+
+        table.addTableColumn(NSTableColumn())
+        table.headerView = nil
+        table.style = .sourceList
+        table.rowHeight = 40
+        table.allowsMultipleSelection = true
+        table.usesAlternatingRowBackgroundColors = false
+        table.dataSource = self
+        table.delegate = self
+        table.onDelete = { [weak self] in self?.remove() }
+        let list = NSScrollView()
+        list.documentView = table
+        list.hasVerticalScroller = true
+        list.autohidesScrollers = true
+        list.drawsBackground = false
+        let filters = stack([search, period], vertical: false, spacing: 6)
+        filters.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 4, right: 12)
+        let left = stack([filters, list], spacing: 0)
+        stretch(left)
+        left.frame.size.width = 260 // the first width, before one is remembered
+
+        let view = text.documentView as! NSTextView
+        view.isEditable = false
+        text.autohidesScrollers = true
+        view.textContainerInset = NSSize(width: 20, height: 18)
+        view.usesFindBar = true // ⌘F, or the magnifying glass: the Mac's find bar over the transcript
+        view.isIncrementalSearchingEnabled = true
+        find.tag = NSTextFinder.Action.showFindInterface.rawValue
+        find.toolTip = "Find in Transcript (⌘F)"
+        find.setAccessibilityLabel("Find in Transcript")
+        find.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        reveal.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        for b in [trash, play, pause, copy] { b.widthAnchor.constraint(equalToConstant: 90).isActive = true }
+        time.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        NotificationCenter.default.addObserver(self, selector: #selector(showPlayer), name: Player.changed, object: nil)
+        let buttons = stack([trash, NSView(), find, reveal, time, play, pause, copy], vertical: false, spacing: 8)
+        buttons.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 12, right: 16)
+        let right = stack([text, buttons], spacing: 0)
+        stretch(right)
+
+        // The divider drags between the sidebar's min and max; the transcript takes the rest, and the width is remembered.
+        // No collapsing: there's no button to bring a collapsed list back.
+        let split = NSSplitViewController()
+        split.splitView.autosaveName = "Meetings"
+        let sidebar = NSSplitViewItem(sidebarWithViewController: controller(left))
+        sidebar.minimumThickness = 220
+        sidebar.maximumThickness = 480
+        sidebar.canCollapse = false
+        split.addSplitViewItem(sidebar)
+        split.addSplitViewItem(NSSplitViewItem(viewController: controller(right)))
+        split.splitViewItems[1].minimumThickness = 360
+
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
+        w.title = "Meetings"
+        w.isReleasedWhenClosed = false
+        w.contentViewController = split
+        w.delegate = self // so ⌘F reaches the transcript wherever the focus is
+        w.setContentSize(NSSize(width: 900, height: 600))
+        w.minSize = NSSize(width: 640, height: 400)
+        w.center()
+        w.setFrameAutosaveName("Meetings")
+        return w
+    }
+
+    /// ⌘F, ⌘G, ⇧⌘G and the magnifying glass. Starts with what's in the sidebar's search field, if anything.
+    @objc func performFindPanelAction(_ sender: Any?) {
+        guard selected.count == 1, selected[0].transcript != nil, let window else { return }
+        let view = text.documentView as! NSTextView
+        let query = search.stringValue.trimmingCharacters(in: .whitespaces)
+        if (sender as? NSValidatedUserInterfaceItem)?.tag == NSTextFinder.Action.showFindInterface.rawValue, !query.isEmpty {
+            NSPasteboard(name: .find).clearContents()
+            NSPasteboard(name: .find).setString(query, forType: .string)
+        }
+        window.makeFirstResponder(view)
+        view.performFindPanelAction(sender)
+    }
+
+    private func controller(_ view: NSView) -> NSViewController {
+        let c = NSViewController()
+        c.view = view
+        return c
+    }
+
+    private var selected: [Meeting] { table.selectedRowIndexes.map { shown[$0] } }
+
+    @objc private func filter() {
+        let keep = Set(selected.map(\.name))
+        let now = Date(), cal = Calendar.current
+        let since = [Date.distantPast, cal.startOfDay(for: now), now - 7 * 86400, now - 30 * 86400,
+                     cal.dateInterval(of: .year, for: now)!.start][max(period.indexOfSelectedItem, 0)]
+        let query = search.stringValue.trimmingCharacters(in: .whitespaces)
+        let said = query.isEmpty ? [] : Index.meetings(matching: query)
+        shown = all.filter { m in
+            guard m.date >= since else { return false }
+            return query.isEmpty || said.contains(m.name)
+                || Meetings.title(m.name).localizedCaseInsensitiveContains(query) || m.name.localizedCaseInsensitiveContains(query)
+        }
+        table.reloadData()
+        table.selectRowIndexes(IndexSet(shown.indices.filter { keep.contains(shown[$0].name) }), byExtendingSelection: false)
+        update()
+    }
+
+    /// The right side: the selected transcript, read from disk each time since it may have been redone.
+    private func update() {
+        let picked = selected, one = picked.count == 1 ? picked[0] : nil
+        let view = text.documentView as! NSTextView
+        if let md = one?.transcript {
+            view.textStorage?.setAttributedString(Browser.render((try? String(contentsOf: md, encoding: .utf8)) ?? "Couldn't read \(md.lastPathComponent)."))
+        } else {
+            let message = one?.details ?? (picked.isEmpty ? (shown.isEmpty ? "No meetings" : "No meeting selected") : "\(picked.count) meetings selected")
+            view.textStorage?.setAttributedString(NSAttributedString(string: message, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor]))
+        }
+        view.scrollToBeginningOfDocument(nil)
+        trash.isHidden = !picked.contains { !$0.waiting }
+        copy.isHidden = one?.transcript == nil
+        find.isHidden = one?.transcript == nil
+        showPlayer()
+        reveal.isHidden = (one?.transcript ?? one?.audio) == nil
+    }
+
+    func numberOfRows(in _: NSTableView) -> Int { shown.count }
+
+    func tableView(_ t: NSTableView, viewFor _: NSTableColumn?, row: Int) -> NSView? {
+        let cell = t.makeView(withIdentifier: Row.id, owner: nil) as? Row ?? Row()
+        let m = shown[row]
+        cell.textField?.stringValue = Meetings.title(m.name)
+        cell.detail.stringValue = m.details + (m.audioDeleted.map { " · audio deleted in " + Meetings.left($0.timeIntervalSinceNow) } ?? "")
+        return cell
+    }
+
+    /// Opening another meeting stops the one that's playing, so the next recording starts from silence.
+    func tableViewSelectionDidChange(_: Notification) {
+        if let playing = Player.shared.playing, !selected.contains(where: { $0.audio?.standardizedFileURL == playing.standardizedFileURL }) {
+            Player.shared.stop()
+        }
+        update()
+    }
+
+    /// Straight to the Trash, no question asked: the Trash is the undo (user's choice).
+    @objc private func remove() {
+        let doomed = selected.filter { !$0.waiting }
+        guard !doomed.isEmpty, let first = table.selectedRowIndexes.first, let last = table.selectedRowIndexes.last else { return }
+        // The meeting below the deleted ones (or above, at the end of the list) is selected next, so there's no empty page.
+        let gone = Set(doomed.map(\.name))
+        let next = (shown[(last + 1)...].first { !gone.contains($0.name) } ?? shown[..<first].last { !gone.contains($0.name) })?.name
+        NSWorkspace.shared.recycle(doomed.flatMap { [$0.transcript, $0.audio].compactMap { $0 } }) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.all = Meetings.all()
+                self.filter()
+                if self.table.selectedRowIndexes.isEmpty, let row = self.shown.firstIndex(where: { $0.name == next }) {
+                    self.table.selectRowIndexes([row], byExtendingSelection: false)
+                    self.table.scrollRowToVisible(row)
+                }
+                self.onChange()
+            }
+        }
+    }
+
+    @objc private func copyTranscript() {
+        guard let md = selected.first?.transcript, let text = try? String(contentsOf: md, encoding: .utf8) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    @objc private func showInFinder() {
+        guard let m = selected.first, let url = m.transcript ?? m.audio else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc private func playAudio() {
+        if let audio = selected.first?.audio { Player.shared.toggle(audio) }
+    }
+
+    /// Play or Pause for the selected recording, and its time while it's the one in the player.
+    @objc private func showPlayer() {
+        let p = Player.shared, audio = selected.count == 1 ? selected[0].audio : nil
+        let loaded = audio != nil && p.playing == audio, on = loaded && p.isPlaying
+        play.isHidden = audio == nil || on
+        pause.isHidden = !on
+        time.isHidden = !loaded
+        let pattern: Duration.TimeFormatStyle.Pattern = p.duration >= 3600 ? .hourMinuteSecond : .minuteSecond
+        time.stringValue = [Int(p.elapsed), Int(p.duration.rounded())].map { Duration.seconds($0).formatted(.time(pattern: pattern)) }.joined(separator: " / ")
+    }
+
+    /// Cryo's Markdown made readable: the title large, then one line group per turn, speaker and time in a
+    /// column on the left and what they said beside it, wrapped lines lining up under the text.
+    static func render(_ md: String) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let turn = NSMutableParagraphStyle()
+        turn.tabStops = [NSTextTab(textAlignment: .left, location: 84), NSTextTab(textAlignment: .left, location: 150)]
+        turn.headIndent = 150
+        turn.lineSpacing = 2
+        turn.paragraphSpacing = 10
+        func add(_ s: some StringProtocol, _ font: NSFont, _ color: NSColor = .labelColor, after: CGFloat = 0, para: NSParagraphStyle? = nil) {
+            let p = para ?? { let p = NSMutableParagraphStyle(); p.paragraphSpacing = after; return p }()
+            out.append(NSAttributedString(string: String(s), attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p]))
+        }
+        for line in md.components(separatedBy: "\n") where !line.isEmpty {
+            if line.hasPrefix("# ") {
+                add(line.dropFirst(2) + "\n", .systemFont(ofSize: 18, weight: .semibold), after: 2)
+            } else if let t = Index.turn(line) {
+                add(t.speaker, .systemFont(ofSize: 13, weight: .semibold), para: turn)
+                add("\t" + t.time, .monospacedDigitSystemFont(ofSize: 11, weight: .regular), .secondaryLabelColor, para: turn)
+                add("\t" + t.text + "\n", .systemFont(ofSize: 13), para: turn)
+            } else {
+                add(line + "\n", .systemFont(ofSize: 12), .secondaryLabelColor, after: 14)
+            }
+        }
+        return out
+    }
+}
+
+/// The list; Delete deletes the selected meetings.
+private final class List: NSTableView {
+    var onDelete: () -> Void = {}
+
+    override func keyDown(with event: NSEvent) {
+        [51, 117].contains(event.keyCode) ? onDelete() : super.keyDown(with: event)
+    }
+}
+
+/// A meeting in the list: its title, and its details below in small secondary text.
+private final class Row: NSTableCellView {
+    static let id = NSUserInterfaceItemIdentifier("meeting")
+    let detail = label("", size: 11, color: .secondaryLabelColor)
+
+    init() {
+        super.init(frame: .zero)
+        identifier = Row.id
+        let title = label("")
+        textField = title
+        for l in [title, detail] {
+            l.lineBreakMode = .byTruncatingTail
+            l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            l.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(l)
+        }
+        NSLayoutConstraint.activate([
+            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            title.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            detail.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            title.bottomAnchor.constraint(equalTo: centerYAnchor, constant: 1),
+            detail.topAnchor.constraint(equalTo: centerYAnchor, constant: 2),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
