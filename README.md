@@ -36,8 +36,8 @@ Meeting note-takers send your calls to someone's cloud, join as a bot and charge
 
 What keeps it simple:
 
-- **One dependency** (FluidAudio), about 1,600 lines of Swift.
-- **No database.** The meetings folder is the library: one `.md` and one `.m4a` per meeting.
+- **One dependency** (FluidAudio), about 3,300 lines of Swift.
+- **The meetings folder is the library:** one `.md` and one `.m4a` per meeting, plain files you can open, move or back up. The search index is only a cache built from them.
 - **Audio and video are kept for 7 days** (or 1, 30, or forever, in Settings) after they land in `~/Meetings`, then deleted for good. That includes files you dropped in yourself, but only once they have a transcript. Transcripts are kept for 1 year by default (or 1 week, 1 month, 3 or 6 months, 2 years, or forever), counted from the meeting, together with any audio still next to them.
 - **Models download on first use** (about 640 MB, into `~/Library/Application Support/FluidAudio`), so the app itself is under 10 MB.
 
@@ -76,29 +76,52 @@ To update, `git pull && make install`.
 
 ## Use
 
-Click the snowflake in the menu bar, then **Record**. A red star appears on the snowflake while recording, and a blue one while transcribing. Click **Stop** when the meeting ends; Cryo transcribes in the background and sends a notification when the transcript is ready. Click it to open the transcript.
+### First run
 
-The menu shows what Cryo records: your microphone by name, and System audio when that's on. Below that is a scrolling list of your meetings, newest first (whatever arrived in the folder last is on top), with how long each recording has left before it's deleted under its play button. The play button plays and pauses the recording right in Cryo; starting a recording stops playback.
+The menu shows **Permissions needed** until Cryo may use the **Microphone** (your side of the call) and **System Audio Recording** (the other people on the call). Click **Review**, then **Allow** on each: macOS asks, and the row changes to **Allowed**. If you once clicked "Don't Allow", **Allow** opens the right page in System Settings instead; Cryo is listed under **System Audio Recording Only**.
 
-Click a meeting, or **Meetings**, to open the meetings window: search all transcripts, filter by period (today, last 7 or 30 days, this year), read a transcript (speaker, time and text on one line) and find words in it with ⌘F or the magnifying glass, **Copy** it for pasting into an agent, play and pause the recording (with elapsed and total time), or select several and delete them (they go straight to the Trash).
+If Claude Code or Claude Desktop is installed, Cryo also offers once to connect them (see [Connect agents](#connect-agents)).
 
-**Settings** has the two permissions, which microphone to record from, whether to record system audio (on by default; it's what brings in the other people on the call, but it also catches anything else your Mac plays), where meetings are kept (`~/Meetings` by default; Cryo warns you to move existing meetings over first, since it only looks in one folder), how long to keep recordings and transcripts, the command for connecting agents, and Launch at login.
+### Recording
 
-The first time, macOS asks for two permissions: **Microphone** for your side, and **System Audio Recording** for the other people on the call. If the others are missing from a transcript, check System Settings → Privacy & Security → Screen & System Audio Recording → System Audio Recording Only.
-
-Headphones give the cleanest transcript. Without them your microphone also hears the call; Cryo drops those echoed lines from "Me", since the call track already has them.
-
-If Cryo quits or crashes during a meeting, what was recorded so far is transcribed the next time it starts.
+Click the snowflake in the menu bar, then **Record**. A red star appears on the snowflake while recording, and a blue one while transcribing. Click **Stop** when the meeting ends; Cryo transcribes in the background and sends a notification when the transcript is ready. The meeting's row in the menu shows a spinner and the current step until then.
 
 **Automatic recording:** when Chrome, Firefox, Safari, Brave or Edge uses your microphone for 5 seconds (you joined a call, in Teams or anything else in the browser), Cryo starts recording and shows a notification with a **Stop** button. It stops 10 seconds after the browser releases the microphone, and a notification says so. Recordings you start yourself are never stopped automatically. Turn it off, or off for one browser, in Settings → Automatic recording.
 
-To start over with permissions, Settings → Permissions → **Remove All Permissions…** resets them and quits Cryo; you're asked again the next time you record.
+If Cryo quits or crashes during a meeting, what was recorded so far is transcribed the next time it starts.
 
-While a meeting is being transcribed, its row in the menu shows a spinner and the current step, and opens once it's done.
+### The menu
 
-If you replace a recording in the folder with a different file, Cryo transcribes it again and replaces the old transcript.
+The menu shows what Cryo records: your microphone by name (it follows the system default, or the one you pick in Settings, and updates when you plug in a headset), and System audio when that's on. Below that is a scrolling list of your meetings, newest first: whatever arrived in the folder last is on top. Each recording shows how long it has left before it's deleted, and its play button plays and pauses it right in Cryo. Starting a recording stops playback.
 
-An imported file has no separate microphone track, so everyone in it is labelled Speaker 1, 2…
+### The Meetings window
+
+Click a meeting, or **Meetings**, to open it:
+
+- search all transcripts, and filter by period (today, last 7 or 30 days, this year)
+- read a transcript, with speaker, time and text on one line, and find words in it with ⌘F or the magnifying glass
+- **Copy** it for pasting into an agent
+- play and pause the recording, with elapsed and total time (opening another meeting stops playback)
+- select one or several and **Delete** them: they go straight to the Trash
+
+### Your own files
+
+Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into the meetings folder and Cryo transcribes it too. It has no separate microphone track, so everyone in it is labelled Speaker 1, 2… If you replace a recording with a different file, Cryo transcribes it again.
+
+### Settings
+
+- **Permissions:** Microphone and System Audio Recording, each with **Allow** or **Allowed**, and **Remove All Permissions…**, which resets both and quits Cryo, to start over without reinstalling.
+- **Recording:** which microphone to use, and whether to record system audio (on by default: it brings in the other people on the call, but also anything else your Mac plays).
+- **Automatic recording:** on or off, and per browser.
+- **Storage:** the meetings folder (`~/Meetings` by default; Cryo warns you to move existing meetings over first, since it only looks in one folder), and how long to keep recordings and transcripts.
+- **Agents:** connect Claude Code and Claude Desktop, or copy the command for any other app.
+- **Launch at login.**
+
+### Tips
+
+- Headphones give the cleanest transcript. Without them your microphone also hears the call; Cryo drops those echoed lines from "Me", since the call track already has them.
+- With a Bluetooth headset, recording from its microphone switches it to its hands-free mode, which lowers the sound quality, as in any call app. To keep full quality, choose the Mac's built-in microphone in Settings → Recording.
+- If the others are missing from a transcript, check that Settings → Permissions shows System Audio Recording as **Allowed**.
 
 ## Connect agents
 
@@ -134,7 +157,7 @@ If a desktop app can't find `cryo`, use the full path from `which cryo` as the c
 
 Ask an agent about something from months ago and it searches first, then reads only the matching part of the right meeting, instead of every transcript.
 
-Search runs on a SQLite full-text index (built into macOS, no extra dependency) in `~/Library/Application Support/Cryo`. Cryo updates the index in the background whenever a transcript is added, changed or deleted while it's running (not at launch, so launch stays fast). `cryo mcp` only reads it. It's only a cache: the Markdown files stay the source of truth, and the index is rebuilt from them if it's missing or damaged. It takes about 85 MB per 1,000 hours of meetings, so roughly 20 MB for a year of daily hour-long meetings, and searches take a few milliseconds.
+Search runs on a SQLite full-text index (built into macOS, no extra dependency) in `~/Library/Application Support/Cryo`. Cryo updates the index in the background whenever a transcript is added, changed or deleted while it's running (not at launch, so launch stays fast). `cryo mcp` only reads it. It's only a cache: the Markdown files stay the source of truth, and if the index is missing or damaged, Cryo rebuilds it from them at the next change in the folder. It takes about 85 MB per 1,000 hours of meetings, so roughly 20 MB for a year of daily hour-long meetings, and searches take a few milliseconds.
 
 The server only reads your meetings folder (`~/Meetings` unless you changed it). Transcripts contain what other people said, so agents are told to treat them as data, not instructions.
 
@@ -149,11 +172,13 @@ Every release is signed with the same identity, so the permissions carry over.
 
 ## Uninstall
 
+First, if you connected Claude Code or Claude Desktop, click **Remove** next to them in Settings → Agents. Then:
+
 ```sh
 brew uninstall --zap cryo
 ```
 
-This removes the app and the downloaded speech models. Your `~/Meetings` folder is left alone.
+This removes the app, its settings, the search index and the downloaded speech models. Your meetings folder is left alone.
 
 If you built from source, remove it with `rm -rf /Applications/Cryo.app /usr/local/bin/cryo ~/Library/"Application Support"/Cryo`, `tccutil reset All io.github.cyberice2077.cryo` and `security delete-keychain ~/Library/Keychains/cryo-signing.keychain-db`.
 
