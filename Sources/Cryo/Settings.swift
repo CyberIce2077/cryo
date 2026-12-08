@@ -291,9 +291,32 @@ final class Settings: NSObject {
         }
     }
 
+    /// While macOS's permission prompt is up, Cryo isn't the active app, and afterwards macOS goes back to the previous
+    /// app, which would bury this window (Cryo has no Dock icon to bring it back). So it floats until the user is back.
+    private func stayVisible() {
+        guard let window else { return }
+        window.level = .floating
+        var back: NSObjectProtocol?
+        let settle = { [weak self] in
+            window.level = .normal
+            if let back { NotificationCenter.default.removeObserver(back) }
+            back = nil
+            self?.refresh()
+        }
+        back = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in settle() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { if back != nil { settle() } }
+    }
+
     @objc private func allowMic() {
         if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-            AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async { self.refresh(); self.onChange() } }
+            stayVisible()
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                DispatchQueue.main.async {
+                    self.refresh()
+                    self.onChange()
+                    self.show() // answered: bring Settings back to the front
+                }
+            }
         } else {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
         }
@@ -304,6 +327,7 @@ final class Settings: NSObject {
         if UserDefaults.standard.bool(forKey: "askedSystemAudio") {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
         }
+        else { stayVisible() } // only when macOS's prompt comes up, not when the settings page opens
         UserDefaults.standard.set(true, forKey: "askedSystemAudio")
         Recorder.askForSystemAudio()
     }
@@ -405,6 +429,9 @@ final class Settings: NSObject {
             + "Open it again to allow them; you’ll be asked again when you next record."
         alert.addButton(withTitle: "Remove and Quit").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
+        // Return means Cancel: a keypress meant for something else (e.g. a macOS prompt) must never remove permissions.
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
         alert.beginSheetModal(for: window!) { r in
             guard r == .alertFirstButtonReturn else { return }
             // Without a bundle id, tccutil would reset every app's permissions.
