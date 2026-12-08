@@ -7,7 +7,14 @@ struct Failure: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+/// From Cryo.app's Info.plist, found through the real path of this binary: run as `cryo` from Homebrew's symlink,
+/// Bundle.main would look in /opt/homebrew/bin instead.
+let version: String = {
+    var path = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { return "dev" }
+    let app = URL(fileURLWithPath: String(cString: path)).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    return Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+}()
 
 /// Model Context Protocol server over stdio (newline-delimited JSON-RPC), for any MCP client
 /// (Qwen Code, LM Studio, Cursor…). It only reads the meetings folder.
