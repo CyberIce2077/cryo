@@ -38,6 +38,16 @@ private final class PlayButton: NSButton {
 }
 
 /// A meeting in the list: click opens the transcript, the play button plays the audio.
+/// The list's overlay scrollbar lies over the rows' right edge and catches clicks there even while it's hidden (and
+/// nothing tells code when it's showing). A button under it, the play button, gets the click; elsewhere the scrollbar does.
+private final class ListScroll: NSScrollView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        guard hit is NSScroller, let under = contentView.hitTest(convert(point, from: superview)), under is NSButton else { return hit }
+        return under
+    }
+}
+
 /// With no action the row is locked: no hover, no click (a meeting still being transcribed).
 private final class Row: NSView {
     private let action: (() -> Void)?
@@ -53,9 +63,7 @@ private final class Row: NSView {
             content.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
             content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            // The list's scrollbar strip catches clicks along its right edge even while the scrollbar is hidden, so
-            // the play button stays clear of it (the hover highlight still runs the full width).
-            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6 - NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay)),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
         ])
         if action != nil {
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
@@ -94,7 +102,7 @@ final class Tray: NSObject {
     private var permissionCard: NSView!
     private let permissionText = note("")
     private let list = stack([], spacing: 0)
-    private let scroll = NSScrollView()
+    private let scroll = ListScroll()
     private var listHeight: NSLayoutConstraint!
     private var meetings: [Meeting] = []
     private var shown = 0 // rows built so far; more are added 20 at a time as the list is scrolled down
