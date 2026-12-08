@@ -146,7 +146,7 @@ final class Settings: NSObject {
         let micStatus = NSStackView()
         micStatus.setViews([micAllowed, micAllow], in: .trailing)
         micStatus.widthAnchor.constraint(equalToConstant: 84).isActive = true
-        let open = FlatButton("Open", height: 24, target: self, action: #selector(openSystemAudio))
+        let open = FlatButton("Allow", primary: true, height: 24, target: self, action: #selector(askSystemAudio))
         open.widthAnchor.constraint(equalToConstant: 64).isActive = true
         let remove = NSButton(title: "Remove All Permissions…", target: self, action: #selector(removePermissions))
         remove.isBordered = false
@@ -225,7 +225,7 @@ final class Settings: NSObject {
         let root = stack(
             [header, sectionTitle("Import"), drop] + group("Permissions", [
                 featureRow("mic.fill", "Microphone", note("Records your side of the meeting"), micStatus, tint: .systemRed),
-                featureRow("speaker.wave.2.fill", "System Audio Recording", note("Records the others on the call · allow Cryo under System Audio Recording Only"), open, tint: .systemPurple),
+                featureRow("speaker.wave.2.fill", "System Audio Recording", note("Records the others on the call. If macOS doesn't ask, add Cryo with + under System Audio Recording Only"), open, tint: .systemPurple),
             ], footer: permissionsFooter) + group("Recording", [
                 featureRow("mic", "Record from", note("Your side of the meeting"), picker(micPicker, #selector(micChanged)), tint: .systemOrange),
                 featureRow("speaker.wave.2", "Record system audio", note("The others on the call, and anything else your Mac plays"), system, tint: .systemPurple),
@@ -299,8 +299,13 @@ final class Settings: NSObject {
         }
     }
 
-    @objc private func openSystemAudio() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    /// Brings up macOS's own prompt; after "Don't Allow" macOS won't ask again, so then the settings page opens instead.
+    @objc private func askSystemAudio() {
+        if UserDefaults.standard.bool(forKey: "askedSystemAudio") {
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+        }
+        UserDefaults.standard.set(true, forKey: "askedSystemAudio")
+        Recorder.askForSystemAudio()
     }
 
     @objc private func micChanged() {
@@ -406,6 +411,7 @@ final class Settings: NSObject {
             if let id = Bundle.main.bundleIdentifier {
                 try? Process.run(URL(fileURLWithPath: "/usr/bin/tccutil"), arguments: ["reset", "All", id]).waitUntilExit()
             }
+            UserDefaults.standard.removeObject(forKey: "askedSystemAudio") // so Allow brings up macOS's prompt again
             NSApp.terminate(nil)
         }
     }

@@ -51,18 +51,29 @@ final class Recorder {
     private var proc: AudioDeviceIOProcID?
     private var observer: Any?
 
-    init(into dir: URL, systemAudio: Bool) throws {
+    init(into dir: URL, systemAudio: Bool, mic useMic: Bool = true) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        mic = try Track(dir.appendingPathComponent("mic.caf"))
+        if useMic { mic = try Track(dir.appendingPathComponent("mic.caf")) }
         if systemAudio { call = try Track(dir.appendingPathComponent("call.caf")) }
         do {
             // The mic first: a Bluetooth headset's mic switches it to its hands-free mode, which changes its rate; the
             // system audio capture runs on the same device, so it should start after that switch, not before.
-            try startMic()
+            if useMic { try startMic() }
             if systemAudio { try startCall() }
         } catch {
             stop()
             throw error
+        }
+    }
+
+    /// macOS only lists Cryo under System Audio Recording once Cryo has asked, which happens when the capture starts.
+    /// So this starts it for a moment (no mic, nothing kept) to bring up macOS's own prompt.
+    static func askForSystemAudio() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cryo-ask-\(UUID().uuidString)")
+        guard let probe = try? Recorder(into: dir, systemAudio: true, mic: false) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            probe.stop()
+            try? FileManager.default.removeItem(at: dir)
         }
     }
 
