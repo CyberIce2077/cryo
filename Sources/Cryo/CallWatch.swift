@@ -41,7 +41,7 @@ enum AutoRecord {
 /// When to start and stop, kept apart from Core Audio so it can be tested.
 struct CallRule {
     static let startAfter: TimeInterval = 5 // an app on the mic this long without a break is in a call
-    static let stopAfter: TimeInterval = 30 // no watched app on the mic this long: the call is over
+    static let stopAfter: TimeInterval = 10 // no watched app on the mic this long: the call is over (Teams already holds it ~20 s after leaving)
 
     enum Action: Equatable { case start(String), stop }
 

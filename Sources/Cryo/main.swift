@@ -27,7 +27,12 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         tray.onOpen = { [weak self] in self?.browser.show(selecting: $0) }
         browser.onChange = { [weak self] in self?.refresh() }
         calls.onStart = { [weak self] in self?.record($0) }
-        calls.onStop = { [weak self] in if self?.automatic == true { self?.stop(byHand: false) } }
+        calls.onStop = { [weak self] in
+            guard let self, automatic else { return }
+            stop(byHand: false)
+            // Otherwise the red star and the mic dot just vanish, and it looks like Cryo kept recording.
+            notify("recording-stopped", "Recording stopped", "The call ended. Cryo is transcribing it now.")
+        }
         calls.start()
         settings.onChange = { [weak self] in self?.refresh() }
         Mic.observe { [weak self] in // a headset plugged in: the menu and Settings show the new mic right away

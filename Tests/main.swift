@@ -222,11 +222,11 @@ assert(rule.update(running: ["Chrome"], on: both, now: at(7)) == nil) // 4 s sin
 assert(rule.update(running: ["Chrome"], on: both, now: at(8)) == .start("Chrome"))
 assert(rule.update(running: ["Chrome"], on: both, now: at(9)) == nil && rule.recording)
 assert(rule.update(running: [], on: both, now: at(10)) == nil)
-assert(rule.update(running: [], on: both, now: at(39)) == nil)
-assert(rule.update(running: ["Chrome"], on: both, now: at(39.5)) == nil) // back within 30 s: keeps recording
-assert(rule.update(running: [], on: both, now: at(40)) == nil)
-assert(rule.update(running: [], on: both, now: at(69)) == nil)
-assert(rule.update(running: [], on: both, now: at(70)) == .stop && !rule.recording)
+assert(rule.update(running: [], on: both, now: at(19)) == nil)
+assert(rule.update(running: ["Chrome"], on: both, now: at(19.5)) == nil) // back within 10 s: keeps recording
+assert(rule.update(running: [], on: both, now: at(20)) == nil)
+assert(rule.update(running: [], on: both, now: at(29)) == nil)
+assert(rule.update(running: [], on: both, now: at(30)) == .stop && !rule.recording)
 assert(rule.update(running: [], on: both, now: at(200)) == nil)
 var switches = CallRule()
 assert(switches.update(running: ["Chrome"], on: ["Safari"], now: at(0)) == nil && switches.update(running: ["Chrome"], on: ["Safari"], now: at(60)) == nil) // app off
