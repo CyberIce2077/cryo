@@ -283,7 +283,7 @@ final class Settings: NSObject {
         w.contentView = scroll
         root.layoutSubtreeIfNeeded()
         let room = (NSScreen.main?.visibleFrame.height ?? 900) - 40
-        w.setContentSize(NSSize(width: 420, height: min(root.fittingSize.height, room)))
+        w.setContentSize(NSSize(width: 420, height: (min(root.fittingSize.height, room) * 0.7).rounded())) // shorter; the rest scrolls
         w.center()
         return w
     }

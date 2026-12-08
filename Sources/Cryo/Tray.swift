@@ -91,6 +91,8 @@ final class Tray: NSObject {
     private let recordButton = FlatButton("Record", primary: true, height: 24, target: nil, action: #selector(recordClicked))
     private let statusText = note("")
     private var statusCard: NSView!
+    private var permissionCard: NSView!
+    private let permissionText = note("")
     private let list = stack([], spacing: 0)
     private let scroll = NSScrollView()
     private var listHeight: NSLayoutConstraint!
@@ -225,7 +227,17 @@ final class Tray: NSObject {
 
     /// Which mic, and whether it can be used. The mic is never opened just for the menu, so macOS's mic indicator only
     /// appears during a recording.
+    /// Until both permissions are granted (a first run, or after Remove All Permissions), say so at the top.
+    private func showPermissions() {
+        let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        let audio = SystemAudioAccess.status.map { $0 == .allowed } ?? true // unknown: don't nag
+        permissionCard.isHidden = mic && audio
+        permissionText.stringValue = !mic && !audio ? "Allow the microphone and system audio, so Cryo can record you and the call."
+            : !mic ? "Allow the microphone, so Cryo can record you." : "Allow system audio, so Cryo can record the others on the call."
+    }
+
     private func showMic() {
+        showPermissions()
         let allowed = AVCaptureDevice.authorizationStatus(for: .audio)
         let name = Mic.current?.name
         let blocked = name != nil && (allowed == .denied || allowed == .restricted)
@@ -343,7 +355,10 @@ final class Tray: NSObject {
         ], vertical: false, spacing: 8)
         buttons.distribution = .fillEqually
 
-        let root = stack([sectionTitle("Cryo"), Card(record, inset: 10), statusCard, sectionTitle("Meetings"), meetings, buttons], spacing: 8)
+        let review = FlatButton("Review", primary: true, height: 24, target: self, action: #selector(settings))
+        review.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        permissionCard = Card(featureRow("exclamationmark.triangle.fill", "Permissions needed", permissionText, review, tint: .systemOrange), inset: 10)
+        let root = stack([sectionTitle("Cryo"), permissionCard, Card(record, inset: 10), statusCard, sectionTitle("Meetings"), meetings, buttons], spacing: 8)
         root.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         for v in root.arrangedSubviews { v.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -20).isActive = true }
         return root
@@ -370,12 +385,12 @@ final class Tray: NSObject {
     }
 
     private func open() {
+        showMic() // permissions or the default mic may have changed since; before place(), which sizes the panel
         place()
         panel.orderFrontRegardless()
         panel.makeKey()
         openedAt = ProcessInfo.processInfo.systemUptime
         if #unavailable(macOS 27) { item.button?.highlight(true) }
-        showMic() // permission or the default mic may have changed since
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
                 guard let self, e.timestamp > openedAt else { return }
