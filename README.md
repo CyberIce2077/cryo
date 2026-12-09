@@ -113,7 +113,6 @@ Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into the meetings fold
 - **Permissions:** Microphone and System Audio Recording, each with **Allow** or **Allowed**, and **Remove All Permissions…**, which resets both and quits Cryo, to start over without reinstalling.
 - **Recording:** which microphone to use, and whether to record system audio (on by default: it brings in the other people on the call, but also anything else your Mac plays).
 - **Automatic recording:** on or off, and per browser.
-- **Transcription:** names and terms Cryo should spell right, such as people, clients and products, separated by commas. A small extra model (about 100 MB, downloaded the first time) listens for them, and a misheard word becomes the term only when it's spelled alike and the audio agrees. It's cautious: it fixes some misspellings rather than risk wrong words. It adds a few seconds per hour of audio, and nothing when the list is empty.
 - **Storage:** the meetings folder (`~/Meetings` by default; Cryo warns you to move existing meetings over first, since it only looks in one folder), and how long to keep recordings and transcripts.
 - **Agents:** connect Claude Code and Claude Desktop, or copy the command for any other app.
 - **Launch at login.**

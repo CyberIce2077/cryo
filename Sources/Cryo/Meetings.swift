@@ -88,19 +88,6 @@ enum Meetings {
         set { UserDefaults.standard.set(newValue, forKey: "systemAudio") }
     }
 
-    /// Names and terms to spell right (Settings): people, clients, products. Empty: transcribed without them.
-    static var vocabulary: [String] {
-        get { UserDefaults.standard.stringArray(forKey: "vocabulary") ?? [] }
-        set { UserDefaults.standard.set(newValue, forKey: "vocabulary") }
-    }
-
-    /// "Reel Electric, Valeria" (commas or lines) as terms. Shorter than 3 letters can't be matched reliably, so they're left out.
-    static func terms(_ text: String) -> [String] {
-        var seen = Set<String>()
-        return text.components(separatedBy: CharacterSet(charactersIn: ",\n")).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.count >= 3 && seen.insert($0.lowercased()).inserted }
-    }
-
     /// Days to keep recorded audio (Settings); 0 keeps it forever.
     static var keepDays: Int {
         get { UserDefaults.standard.object(forKey: "keepDays") as? Int ?? 7 }

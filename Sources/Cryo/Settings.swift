@@ -7,7 +7,7 @@ private final class TopDown: NSView {
     override var isFlipped: Bool { true }
 }
 
-final class Settings: NSObject, NSTextFieldDelegate {
+final class Settings: NSObject {
     var onChange: () -> Void = {}
     /// The meetings folder changed: watch the new one.
     var onFolder: () -> Void = {}
@@ -22,7 +22,6 @@ final class Settings: NSObject, NSTextFieldDelegate {
     private let keepChoices = [(1, "1 day"), (7, "7 days"), (30, "30 days"), (0, "Forever")]
     private let transcriptPicker = NSPopUpButton()
     private let folderPath = note("")
-    private let vocabulary = NSTextField()
     private lazy var agents = AgentRows() // built with the window
     private var appSwitches: [NSSwitch] = []
     private let transcriptChoices = [(7, "1 week"), (30, "1 month"), (90, "3 months"), (182, "6 months"), (365, "1 year"), (730, "2 years"), (0, "Forever")]
@@ -33,7 +32,6 @@ final class Settings: NSObject, NSTextFieldDelegate {
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless() // activation can be refused; never open behind other windows
-        window?.makeFirstResponder(nil) // not the names field: typing there would replace the list
     }
 
     func refresh() {
@@ -146,21 +144,6 @@ final class Settings: NSObject, NSTextFieldDelegate {
         login.target = self
         login.action = #selector(toggleLogin)
 
-        // Names and terms: saved as typed, used from the next transcription on.
-        vocabulary.stringValue = Meetings.vocabulary.joined(separator: ", ")
-        vocabulary.placeholderString = "e.g. Reel Electric, Valeria, ServiceTitan"
-        vocabulary.font = .systemFont(ofSize: 12)
-        vocabulary.controlSize = .small
-        vocabulary.delegate = self
-        vocabulary.usesSingleLineMode = true
-        vocabulary.cell?.wraps = false
-        vocabulary.cell?.isScrollable = true
-        let vocabularyText = stack([label("Names and terms"), note("People, clients and products to spell right, separated by commas"), vocabulary], spacing: 3)
-        stretch(vocabularyText)
-        vocabularyText.setContentHuggingPriority(.defaultLow, for: .horizontal) // takes the row's width, like featureRow's text
-        let vocabularyRow = stack([iconTile("character.book.closed", .systemGreen), vocabularyText], vertical: false, spacing: 10)
-        vocabularyRow.distribution = .fill
-
         for (_, title) in keepChoices { keepPicker.addItem(withTitle: title) }
         for (_, title) in transcriptChoices { transcriptPicker.addItem(withTitle: title) }
         // Any other MCP client: the command to add by hand.
@@ -188,7 +171,7 @@ final class Settings: NSObject, NSTextFieldDelegate {
             ], footer: permissionsFooter) + group("Recording", [
                 featureRow("mic", "Record from", note("Your side of the meeting"), picker(micPicker, #selector(micChanged)), tint: .systemOrange),
                 featureRow("speaker.wave.2", "Record system audio", note("The others on the call, and anything else your Mac plays"), system, tint: .systemPurple),
-            ]) + group("Transcription", [vocabularyRow]) + group("Automatic recording", [
+            ]) + group("Automatic recording", [
                 featureRow("record.circle", "Record calls automatically", note("Starts when a browser uses the microphone, stops when the call ends"),
                            toggle(AutoRecord.enabled, #selector(toggleAutoRecord)), tint: .systemRed),
             ] + appRows) + group("Storage", [
@@ -296,10 +279,6 @@ final class Settings: NSObject, NSTextFieldDelegate {
         }
         watch = [center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main, using: back),
                  center.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main, using: back)]
-    }
-
-    func controlTextDidChange(_: Notification) {
-        Meetings.vocabulary = Meetings.terms(vocabulary.stringValue)
     }
 
     @objc private func micChanged() {

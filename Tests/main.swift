@@ -18,14 +18,6 @@ let tight = Transcript.turns(me: [w("hi", 0.1), w("ol", 0.5), w("Sure.", 0.9), w
 assert(tight.map(\.text) == ["Hi all.", "Sure. Go"], "\(tight.map(\.text))")
 assert(Transcript.group([(w("a", 0), "Me"), (w("b", 3), "Me")]).count == 2) // a pause starts a new turn
 
-// Names and terms from Settings: misheard runs of words become the term, timed across them, punctuation kept.
-let heard = [w("Wheel", 0), w("electric,", 0.4), w("this", 1), w("is", 1.4), w("Valerie.", 1.8)]
-let fixed = Transcript.replace(heard, [(0..<2, "Reel Electric"), (4..<5, "Valeria"), (4..<9, "out of range")])
-assert(Transcript.replace(heard, [(0..<2, "Reel Electric"), (1..<3, "overlap")]).map(\.text) == ["Wheel", "overlap", "is", "Valerie."])
-assert(fixed.map(\.text) == ["Reel Electric,", "this", "is", "Valeria."] && fixed[0].start == 0 && fixed[0].end == heard[1].end, "\(fixed.map(\.text))")
-assert(Transcript.replace(heard, []).map(\.text) == heard.map(\.text))
-assert(Meetings.terms(" Reel Electric, Valeria\nservicetitan, ServiceTitan, ,AI, Bob ") == ["Reel Electric", "Valeria", "servicetitan", "Bob"])
-
 let md = Transcript.markdown(title: "Meeting", duration: 3725, turns: turns)
 assert(md.hasPrefix("# Meeting\n\n1 h 02 min · 3 speakers\n\n**Speaker 1** [00:00:00]: Hi all.\n\n**Me** [00:00:02]: Hello, Ann here."), md)
 assert(Transcript.markdown(title: "M", duration: 20, turns: []).contains("1 min · 0 speakers\n\nNo speech was detected."))

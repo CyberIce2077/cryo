@@ -24,20 +24,11 @@ enum Transcriber {
         }
         let asr = AsrManager(config: .default)
         try await asr.loadModels(models)
-        let boost = await vocabulary(Meetings.vocabulary, status: status)
         func words(_ url: URL) async throws -> [Word] {
             guard length(url) >= 1 else { return [] } // nothing recorded on this track
             var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
             let result = try await asr.transcribe(url, decoderState: &state)
-            let timings = result.tokenTimings ?? []
-            let words = buildWordTimings(from: timings).map { Word(text: $0.word, start: $0.startTime, end: $0.endTime) }
-            // Holds the whole track in memory (about 230 MB an hour) for the vocabulary pass; stream it if that ever matters.
-            guard let boost, let samples = try? AudioConverter().resampleAudioFile(url),
-                  let out = await boost.rescore(text: result.text, tokenTimings: timings, audioSamples: samples) else { return words }
-            return Transcript.replace(words, out.replacements.compactMap { r in
-                guard r.shouldReplace, let range = r.wordRange, let text = r.replacementWord else { return nil }
-                return (range, text)
-            })
+            return buildWordTimings(from: result.tokenTimings ?? []).map { Word(text: $0.word, start: $0.startTime, end: $0.endTime) }
         }
         status("Transcribing…")
         let me = try await words(mic)
@@ -64,23 +55,6 @@ enum Transcriber {
         try md.write(to: folder.appendingPathComponent(name + ".md"), atomically: true, encoding: .utf8)
         if deleteAudio, let source { try? FileManager.default.removeItem(at: source) } // asked for: only the transcript stays
         try FileManager.default.removeItem(at: dir)
-    }
-
-    /// Settings' names and terms: a small extra model (about 100 MB, downloaded once) listens for them, and a misheard
-    /// word becomes the term only when it's spelled alike and the audio agrees. Strict on purpose, so it fixes some
-    /// misspellings and rarely adds wrong words: with FluidAudio's defaults (made for recall), "sure sure" became a client's
-    /// name in a real meeting, and its acoustic rescue (on for lists of up to 10 terms) turned "electric" into "Valeria"
-    /// in a real call. Without the model (offline on first use), the meeting is transcribed as usual.
-    static func vocabulary(_ terms: [String], status: @escaping @Sendable (String) -> Void) async -> VocabularyBoostingSession? {
-        guard !terms.isEmpty else { return nil }
-        guard let ctc = try? await CtcModels.downloadAndLoad(variant: .ctc110m, progressHandler: { p in
-            if case .downloading(_, let files) = p.phase, files > 0 {
-                status(String(format: "Downloading the names and terms model (first time only)… %.0f%%", p.fractionCompleted * 100))
-            }
-        }) else { return nil }
-        return try? await VocabularyBoostingSession(vocabulary: CustomVocabularyContext(terms: terms.map { CustomVocabularyTerm(text: $0) }),
-                                                    ctcModels: ctc, config: VocabularyRescorer.Config(spotterRescueEnabled: false),
-                                                    thresholds: .init(cbw: 0, minSimilarity: 0.7))
     }
 
     /// The audio of any file AVFoundation reads (audio or video), as a 16 kHz mono call track. Written next door and
