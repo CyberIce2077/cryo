@@ -46,6 +46,14 @@ enum Index {
         return Changes()
     }
 
+    /// Drops one meeting right away (delete_meeting), not at the app's next sync. Never creates the index. Turns go
+    /// first: if this fails halfway, the leftover files row makes the next sync clean up the rest.
+    static func remove(_ name: String) {
+        guard FileManager.default.fileExists(atPath: url.path), let db = try? DB() else { return }
+        _ = try? db.rows("DELETE FROM turns WHERE name = ?", name)
+        _ = try? db.rows("DELETE FROM files WHERE name = ?", name)
+    }
+
     private static func update(_ db: DB, _ folder: URL) throws -> Changes {
         var changes = Changes()
         var known: [String: (mtime: Double, date: Double)] = [:]

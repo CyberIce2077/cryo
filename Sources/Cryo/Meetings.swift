@@ -12,7 +12,11 @@ struct Meeting {
     let waiting: Bool // raw tracks are queued for transcription
     /// When it arrived in the folder (or started recording): what the lists sort by, newest first.
     var arrived: Date? = nil
-    var details: String { transcript.flatMap(Meetings.describe) ?? (waiting ? "Waiting for transcription" : "Not transcribed") }
+    /// Why the app's last try at transcribing it failed.
+    var failure: String? = nil
+    var details: String {
+        transcript.flatMap(Meetings.describe) ?? failure.map { "Couldn't transcribe: " + $0 } ?? (waiting ? "Waiting for transcription" : "Not transcribed")
+    }
     /// When the audio or video is deleted; nil while it's kept.
     var audioDeleted: Date? { Meetings.deletion(of: self) }
 }
@@ -39,10 +43,62 @@ enum Meetings {
         .appendingPathComponent("Cryo/Recordings")
     static let media: Set<String> = ["m4a", "mp3", "wav", "aif", "aiff", "caf", "aac", "flac", "mp4", "mov", "m4v"]
 
+    // What the app tells `cryo mcp`, next to the raw recordings: the meeting it's transcribing right now, and why a
+    // meeting couldn't be transcribed (one file per meeting holding the reason, gone once it's tried again).
+    static func busyFile(_ pending: URL = pending) -> URL { pending.deletingLastPathComponent().appendingPathComponent("transcribing") }
+    static func failures(_ pending: URL = pending) -> URL { pending.deletingLastPathComponent().appendingPathComponent("Failed") }
+    static func transcribing(pending: URL = pending) -> String? { try? String(contentsOf: busyFile(pending), encoding: .utf8) }
+    static func setTranscribing(_ name: String?, pending: URL = pending) {
+        guard let name else { try? FileManager.default.removeItem(at: busyFile(pending)); return }
+        try? name.write(to: busyFile(pending), atomically: true, encoding: .utf8)
+    }
+    static func setFailure(_ reason: String?, of name: String, pending: URL = pending) {
+        let file = failures(pending).appendingPathComponent(name)
+        guard let reason else { try? FileManager.default.removeItem(at: file); return }
+        try? FileManager.default.createDirectory(at: failures(pending), withIntermediateDirectories: true)
+        try? reason.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    /// A Cryo recording's own name, "2026-12-08 1430" or "2026-12-08 1430 (2)". Anything else came from a file.
+    static func isRecording(_ name: String) -> Bool {
+        name.range(of: #"^\d{4}-\d{2}-\d{2} \d{4}( \(\d+\))?$"#, options: .regularExpression) != nil
+    }
+
+    /// A meeting's audio or video files, then its transcript: the order to delete them in, since media without a
+    /// transcript would be transcribed again.
+    static func files(of name: String, in folder: URL) -> [URL] {
+        let all = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let mine = all.filter { $0.deletingPathExtension().lastPathComponent == name }
+        return mine.filter { media.contains($0.pathExtension.lowercased()) } + mine.filter { $0.pathExtension.lowercased() == "md" }
+    }
+
+    /// Set by import_file's delete_audio on the copy it makes (an extended attribute, so it travels with the file):
+    /// the app deletes that audio for good once its transcript is written.
+    private static let deleteAudioAttribute = "io.github.cyberice2077.cryo.delete-audio"
+    static func deletesAudio(_ url: URL) -> Bool { getxattr(url.path, deleteAudioAttribute, nil, 0, 0, 0) >= 0 }
+    static func deleteAudioWhenTranscribed(_ url: URL) throws {
+        guard setxattr(url.path, deleteAudioAttribute, "1", 1, 0, 0) == 0 else {
+            throw Failure("Couldn't mark \(url.lastPathComponent): \(String(cString: strerror(errno))).")
+        }
+    }
+
     /// Record what the Mac plays (the others on the call) as well as the mic (Settings, on by default).
     static var systemAudio: Bool {
         get { UserDefaults.standard.object(forKey: "systemAudio") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "systemAudio") }
+    }
+
+    /// Names and terms to spell right (Settings): people, clients, products. Empty: transcribed without them.
+    static var vocabulary: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "vocabulary") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "vocabulary") }
+    }
+
+    /// "Reel Electric, Valeria" (commas or lines) as terms. Shorter than 3 letters can't be matched reliably, so they're left out.
+    static func terms(_ text: String) -> [String] {
+        var seen = Set<String>()
+        return text.components(separatedBy: CharacterSet(charactersIn: ",\n")).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.count >= 3 && seen.insert($0.lowercased()).inserted }
     }
 
     /// Days to keep recorded audio (Settings); 0 keeps it forever.
@@ -94,6 +150,8 @@ enum Meetings {
         let fm = FileManager.default
         let files = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }
         let waiting = Set(((try? fm.contentsOfDirectory(atPath: pending.path)) ?? []).filter { !$0.hasPrefix(".") })
+        let failed = failures(pending)
+        let failedNames = ((try? fm.contentsOfDirectory(atPath: failed.path)) ?? []).filter { !$0.hasPrefix(".") }
         var md: [String: URL] = [:], audio: [String: URL] = [:]
         for f in files {
             let stem = (f as NSString).deletingPathExtension, ext = (f as NSString).pathExtension.lowercased()
@@ -108,7 +166,8 @@ enum Meetings {
             // The meeting's own date (a recording's name says when it started) is for search ranges and retention.
             let arrived = [md[name], audio[name]].compactMap { $0.flatMap(added) }.min() ?? added(pending.appendingPathComponent(name))
             return Meeting(name: name, date: date(of: name) ?? arrived ?? .distantPast,
-                           transcript: md[name], audio: audio[name], waiting: waiting.contains(name), arrived: arrived)
+                           transcript: md[name], audio: audio[name], waiting: waiting.contains(name), arrived: arrived,
+                           failure: failedNames.contains(name) ? (try? String(contentsOf: failed.appendingPathComponent(name), encoding: .utf8)) : nil)
         }.sorted { ($0.arrived ?? $0.date, $0.name) > ($1.arrived ?? $1.date, $1.name) }
     }
 

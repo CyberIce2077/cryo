@@ -13,7 +13,8 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     /// Waiting to be transcribed, oldest first. `source` is a file to import; recordings already have their tracks.
     private var queue: [(name: String, source: URL?)] = []
     private var current: String?
-    private var failed: Set<String> = [] // not retried until the next launch, so a bad file can't loop
+    /// When each failed; not retried until the next launch or until its file is replaced, so a bad file can't loop.
+    private var failed: [String: Date] = [:]
     private var status: String?
     private var problem = false
     private var watcher: DispatchSourceFileSystemObject?
@@ -54,6 +55,9 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
             Meetings.purgeTranscripts()
             self?.refresh()
         }
+        // Everything that failed is tried again now, so the reasons left for `cryo mcp` are out of date.
+        try? FileManager.default.removeItem(at: Meetings.failures())
+        Meetings.setTranscribing(nil)
         // Recordings left behind by a quit or crash mid-meeting get transcribed now.
         for m in Meetings.all().reversed() where m.waiting { enqueue(m.name) }
         watchFolder()
@@ -140,9 +144,10 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             var copying = false
-            for m in Meetings.all() where (m.transcript == nil || Meetings.stale(m)) && !m.waiting && !failed.contains(m.name) {
+            for m in Meetings.all() where (m.transcript == nil || Meetings.stale(m)) && !m.waiting {
                 guard let file = m.audio else { continue }
                 let changed = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                if let at = failed[m.name], max(changed, Meetings.added(file) ?? .distantPast) < at { continue } // same file failed
                 if Date().timeIntervalSince(changed) < 3 { copying = true } else { enqueue(m.name, source: file) }
             }
             if copying { pickUpDroppedFiles(after: 3) }
@@ -163,14 +168,17 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
 
     /// One at a time, in order.
     private func next() {
+        queue.removeAll { $0.source.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false } // deleted while it waited
         guard current == nil, !queue.isEmpty else { return }
         let job = queue.removeFirst()
         current = job.name
+        Meetings.setTranscribing(job.name) // so `cryo mcp` won't delete or replace it meanwhile
+        Meetings.setFailure(nil, of: job.name)
         status = "Transcribing…"
         problem = false
         refresh()
         Task {
-            var failure: String?
+            var failure: String?, reason: String?
             do {
                 try await Transcriber.run(job.name, source: job.source) { message in
                     DispatchQueue.main.async { [self] in
@@ -180,12 +188,15 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
                     }
                 }
             } catch {
+                reason = error.localizedDescription
                 failure = "Couldn't transcribe \(Meetings.title(job.name)): \(error.localizedDescription)"
             }
             DispatchQueue.main.async { [self] in
                 current = nil
+                Meetings.setTranscribing(nil)
                 if let failure {
-                    failed.insert(job.name)
+                    failed[job.name] = Date()
+                    Meetings.setFailure(reason, of: job.name) // for get_transcript and list_meetings
                     show(problem: failure + " Cryo tries again the next time it starts.")
                 } else {
                     status = nil

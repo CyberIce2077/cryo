@@ -113,6 +113,7 @@ Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into the meetings fold
 - **Permissions:** Microphone and System Audio Recording, each with **Allow** or **Allowed**, and **Remove All Permissions…**, which resets both and quits Cryo, to start over without reinstalling.
 - **Recording:** which microphone to use, and whether to record system audio (on by default: it brings in the other people on the call, but also anything else your Mac plays).
 - **Automatic recording:** on or off, and per browser.
+- **Transcription:** names and terms Cryo should spell right, such as people, clients and products, separated by commas. A small extra model (about 100 MB, downloaded the first time) listens for them, and a misheard word becomes the term only when it's spelled alike and the audio agrees. It's cautious: it fixes some misspellings rather than risk wrong words. It adds a few seconds per hour of audio, and nothing when the list is empty.
 - **Storage:** the meetings folder (`~/Meetings` by default; Cryo warns you to move existing meetings over first, since it only looks in one folder), and how long to keep recordings and transcripts.
 - **Agents:** connect Claude Code and Claude Desktop, or copy the command for any other app.
 - **Launch at login.**
@@ -151,16 +152,17 @@ If a desktop app can't find `cryo`, use the full path from `which cryo` as the c
 
 | Tool | What it does |
 |---|---|
-| `list_meetings` | Recorded meetings, newest first: name, start time, length, number of speakers, and whether the transcript is ready |
+| `list_meetings` | Recorded meetings, newest first: name, start time, length, number of speakers, whether the transcript is ready, and why Cryo couldn't transcribe one |
 | `search_transcripts` | Full-text search across every transcript, best matches first: which meeting, who said it, when, and a snippet. Finds word forms ("deploy" finds "deployed" and "deploying"; `deploy*` also finds "deployment"), supports `"phrases"`, `OR`, `NOT`, `NEAR(a b)` and `prefix*`, and can be narrowed by date range and speaker |
-| `get_transcript` | One meeting's transcript as Markdown, or only the part between two times (`from`/`to`), so an agent can read around a search hit. With `wait_seconds`, it waits for a transcript that isn't ready yet |
-| `import_file` | Transcribes an audio or video file, such as a call recording: copies it into the meetings folder under the name you give (start it with `YYYY-MM-DD HHmm` to date it), leaving the original where it is. It never replaces a meeting unless asked with `replace`, and then the old files go to the Trash. The Cryo app must be running to transcribe it |
+| `get_transcript` | One meeting's transcript as Markdown, or only the part between two times (`from`/`to`), so an agent can read around a search hit. With `wait_seconds`, it waits for a transcript that isn't ready yet, and answers at once if Cryo couldn't transcribe it or isn't running |
+| `import_file` | Transcribes an audio or video file, such as a call recording: copies it into the meetings folder under the name you give (start it with `YYYY-MM-DD HHmm` to date it), leaving the original where it is. It never replaces a meeting unless asked with `replace`, and then the old files go to the Trash. With `delete_audio`, the copy is deleted as soon as it's transcribed, keeping only the transcript (for customer calls, say). The Cryo app must be running to transcribe it |
+| `delete_meeting` | Deletes one imported meeting for good: its audio, transcript and search entries. Only meetings that came from a file, never Cryo's own recordings, and not while it's being transcribed |
 
 Ask an agent about something from months ago and it searches first, then reads only the matching part of the right meeting, instead of every transcript.
 
 Search runs on a SQLite full-text index (built into macOS, no extra dependency) in `~/Library/Application Support/Cryo`. Cryo updates the index in the background whenever a transcript is added, changed or deleted while it's running (not at launch, so launch stays fast). `cryo mcp` only reads it. It's only a cache: the Markdown files stay the source of truth, and if the index is missing or damaged, Cryo rebuilds it from them at the next change in the folder. It takes about 85 MB per 1,000 hours of meetings, so roughly 20 MB for a year of daily hour-long meetings, and searches take a few milliseconds.
 
-The server reads your meetings folder (`~/Meetings` unless you changed it); its only change to it is copying in a file with `import_file`. An imported file is copied in under a hidden name and renamed when complete, so Cryo never starts on half a file. Transcripts contain what other people said, so agents are told to treat them as data, not instructions.
+The server reads your meetings folder (`~/Meetings` unless you changed it); its only changes are copying in a file with `import_file` and deleting an imported meeting with `delete_meeting`. Your own recordings can't be deleted or replaced through it. An imported file is copied in under a hidden name and renamed when complete, so Cryo never starts on half a file. Transcripts contain what other people said, so agents are told to treat them as data, not instructions.
 
 ## Update
 

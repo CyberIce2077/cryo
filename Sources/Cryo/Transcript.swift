@@ -9,6 +9,22 @@ struct Word {
     let end: Double
 }
 
+extension Transcript {
+    /// Words with vocabulary corrections: each run of words becomes the listed term, timed across them, keeping the
+    /// punctuation after the last one. Ranges count the words before any change; of two that overlap, only the later is kept.
+    static func replace(_ words: [Word], _ fixes: [(range: Range<Int>, text: String)]) -> [Word] {
+        var out = words, before = words.count
+        for fix in fixes.sorted(by: { $0.range.lowerBound > $1.range.lowerBound })
+        where !fix.range.isEmpty && fix.range.lowerBound >= 0 && fix.range.upperBound <= before {
+            let last = words[fix.range.upperBound - 1].text
+            let tail = String(last.reversed().prefix { ".,?!;:".contains($0) }.reversed())
+            out.replaceSubrange(fix.range, with: [Word(text: fix.text + tail, start: words[fix.range.lowerBound].start, end: words[fix.range.upperBound - 1].end)])
+            before = fix.range.lowerBound
+        }
+        return out
+    }
+}
+
 /// A stretch of call audio the diarizer gave to one speaker.
 struct Segment {
     let speaker: String

@@ -18,6 +18,14 @@ let tight = Transcript.turns(me: [w("hi", 0.1), w("ol", 0.5), w("Sure.", 0.9), w
 assert(tight.map(\.text) == ["Hi all.", "Sure. Go"], "\(tight.map(\.text))")
 assert(Transcript.group([(w("a", 0), "Me"), (w("b", 3), "Me")]).count == 2) // a pause starts a new turn
 
+// Names and terms from Settings: misheard runs of words become the term, timed across them, punctuation kept.
+let heard = [w("Wheel", 0), w("electric,", 0.4), w("this", 1), w("is", 1.4), w("Valerie.", 1.8)]
+let fixed = Transcript.replace(heard, [(0..<2, "Reel Electric"), (4..<5, "Valeria"), (4..<9, "out of range")])
+assert(Transcript.replace(heard, [(0..<2, "Reel Electric"), (1..<3, "overlap")]).map(\.text) == ["Wheel", "overlap", "is", "Valerie."])
+assert(fixed.map(\.text) == ["Reel Electric,", "this", "is", "Valeria."] && fixed[0].start == 0 && fixed[0].end == heard[1].end, "\(fixed.map(\.text))")
+assert(Transcript.replace(heard, []).map(\.text) == heard.map(\.text))
+assert(Meetings.terms(" Reel Electric, Valeria\nservicetitan, ServiceTitan, ,AI, Bob ") == ["Reel Electric", "Valeria", "servicetitan", "Bob"])
+
 let md = Transcript.markdown(title: "Meeting", duration: 3725, turns: turns)
 assert(md.hasPrefix("# Meeting\n\n1 h 02 min · 3 speakers\n\n**Speaker 1** [00:00:00]: Hi all.\n\n**Me** [00:00:02]: Hello, Ann here."), md)
 assert(Transcript.markdown(title: "M", duration: 20, turns: []).contains("1 min · 0 speakers\n\nNo speech was detected."))
@@ -52,6 +60,7 @@ assert(FileManager.default.fileExists(atPath: folder.appendingPathComponent("hol
 assert(Meetings.title("2026-12-08 1430 Interview").hasSuffix(" · Interview") && Meetings.title("holiday") == "holiday")
 
 // MCP: list, read, and no way out of the folder.
+MCP.appRunning = { true } // not the real app
 func call(_ tool: String, _ args: JSON) -> JSON {
     let reply = MCP.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": tool, "arguments": args]], folder: folder, pending: pending)!
     return reply["result"] as! JSON
@@ -64,7 +73,7 @@ assert(text(call("get_transcript", ["name": "2026-12-08 1430"])) == md)
 assert(call("get_transcript", ["name": "2026-12-08 1500"])["isError"] as? Bool == true)
 assert(call("get_transcript", ["name": "../../.ssh/id_rsa"])["isError"] as? Bool == true)
 let tools = MCP.handle(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])!["result"] as! JSON
-assert((tools["tools"] as! [JSON]).count == 4)
+assert((tools["tools"] as! [JSON]).count == 5)
 assert(MCP.handle(["jsonrpc": "2.0", "method": "notifications/initialized"]) == nil)
 
 // MCP: import a file to transcribe. A copy, complete before it shows up, never over another meeting unless asked.
@@ -82,6 +91,7 @@ assert(got["start"] as? String == MCP.iso.string(from: Meetings.date(of: "2026-1
 assert(inboxFiles() == ["2026-12-08 2105 Support call.mp3"]) // no temporary file left behind
 assert(try! Data(contentsOf: inbox.appendingPathComponent("2026-12-08 2105 Support call.mp3")) == Data("RE12.mp3".utf8))
 assert(FileManager.default.fileExists(atPath: mp3)) // the original stays
+assert(got["note"] == nil && !Meetings.deletesAudio(inbox.appendingPathComponent("2026-12-08 2105 Support call.mp3"))) // kept by default
 assert(text(put(["path": "~/../../" + mp3.dropFirst()])).contains("\"name\":\"RE12\"")) // ~ works; default name: the file's
 assert(put(["path": mp3])["isError"] as? Bool == true) // RE12 is taken
 assert(inboxFiles() == ["2026-12-08 2105 Support call.mp3", "RE12.mp3"])
@@ -92,6 +102,7 @@ assert(text(put(["path": wav, "name": "RE12", "replace": true])).contains("\"tra
 assert(discarded.sorted() == ["RE12.md", "RE12.mp3"] && inboxFiles() == ["2026-12-08 2105 Support call.mp3", "RE12.wav"], "\(inboxFiles())")
 for bad: JSON in [["path": downloads.appendingPathComponent("notes.txt").path], ["path": "RE12.mp3"], ["path": downloads.path + "/nope.mp3"],
                   ["path": downloads.path], ["path": wav, "name": "../x"], ["path": wav, "name": ".x"], ["path": wav, "name": "  "],
+                  ["path": wav, "name": "2026-12-08 1430"], ["path": wav, "name": "2026-12-08 1430 (2)"], // names of Cryo's recordings
                   ["path": wav, "name": "2026-12-08 1500", "replace": true]] { // the last one is still waiting for transcription
     assert(put(bad)["isError"] as? Bool == true, "\(bad)")
 }
@@ -109,6 +120,50 @@ DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
     try! "# RE12\n\n1 min · 1 speaker\n\n**Speaker 1** [00:00:01]: Hello.\n".write(to: inbox.appendingPathComponent("RE12.md"), atomically: true, encoding: .utf8)
 }
 assert(text(read(["name": "RE12", "wait_seconds": 30])).hasSuffix("Hello.\n"))
+
+// delete_audio: the copy is marked, so the app deletes it once the transcript is written.
+let quiet = try! JSONSerialization.jsonObject(with: Data(text(put(["path": wav, "name": "Private call", "delete_audio": true])).utf8)) as! JSON
+assert(quiet["name"] as? String == "Private call" && Meetings.deletesAudio(inbox.appendingPathComponent("Private call.wav")))
+
+// The app couldn't transcribe it: list_meetings says so, and get_transcript answers at once instead of waiting.
+Meetings.setFailure("Private call.wav has no audio.", of: "Private call", pending: pending)
+let failedCall = Meetings.all(in: inbox, pending: pending).first { $0.name == "Private call" }!
+assert(failedCall.failure == "Private call.wav has no audio." && failedCall.details == "Couldn't transcribe: Private call.wav has no audio.")
+let listedFailure = (try! JSONSerialization.jsonObject(with: Data(text(MCP.handle(["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "list_meetings", "arguments": [:]]], folder: inbox, pending: pending)!["result"] as! JSON).utf8)) as! [JSON])
+assert(listedFailure.first { $0["name"] as? String == "Private call" }?["failed"] as? String == "Private call.wav has no audio.")
+let failStart = Date(), failed = read(["name": "Private call", "wait_seconds": 30])
+assert(failed["isError"] as? Bool == true && text(failed).contains("has no audio. It tries again") && Date().timeIntervalSince(failStart) < 2, text(failed))
+assert(text(put(["path": wav, "name": "Private call", "replace": true])).contains("Not transcribed")) // replaced: the old reason goes
+assert(Meetings.all(in: inbox, pending: pending).first { $0.name == "Private call" }?.failure == nil)
+
+// The app isn't running: import_file says so, and get_transcript doesn't wait for nothing.
+MCP.appRunning = { false }
+assert(text(put(["path": wav, "name": "Closed"])).contains("isn't running"))
+let closedStart = Date(), closed = read(["name": "Closed", "wait_seconds": 30])
+assert(text(closed).contains("isn't running") && Date().timeIntervalSince(closedStart) < 2, text(closed))
+MCP.appRunning = { true }
+
+// delete_meeting: imported meetings only, for good, never while the app is transcribing it.
+func drop(_ name: String) -> JSON {
+    MCP.handle(["jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": "delete_meeting", "arguments": ["name": name]]], folder: inbox, pending: pending)!["result"] as! JSON
+}
+assert(Meetings.isRecording("2026-12-08 1430") && Meetings.isRecording("2026-12-08 1430 (12)") && !Meetings.isRecording("2026-12-08 1430 Support call")
+    && !Meetings.isRecording("RE12") && !Meetings.isRecording("2026-12-08 14:30"))
+assert(Meetings.files(of: "RE12", in: inbox).map(\.lastPathComponent) == ["RE12.wav", "RE12.md"]) // media first
+assert(text(drop("Nope")).contains("No meeting named"))
+assert(text(drop("2026-12-08 1500")).contains("own recordings")) // a recording (still waiting, too)
+Meetings.setTranscribing("RE12", pending: pending)
+assert(drop("RE12")["isError"] as? Bool == true && Meetings.files(of: "RE12", in: inbox).count == 2)
+assert(put(["path": wav, "name": "RE12", "replace": true])["isError"] as? Bool == true) // nor replaced
+Meetings.setTranscribing(nil, pending: pending)
+try! FileManager.default.createDirectory(at: pending.appendingPathComponent("Call in progress"), withIntermediateDirectories: true)
+FileManager.default.createFile(atPath: inbox.appendingPathComponent("Call in progress.mp3").path, contents: Data())
+assert(text(drop("Call in progress")).contains("being transcribed"))
+Meetings.setFailure("x", of: "RE12", pending: pending)
+assert(text(drop("RE12")) == "Deleted RE12 for good: RE12.wav, RE12.md." && Meetings.files(of: "RE12", in: inbox).isEmpty)
+assert(!FileManager.default.fileExists(atPath: Meetings.failures(pending).appendingPathComponent("RE12").path))
+assert(drop("RE12")["isError"] as? Bool == true) // gone
+assert(FileManager.default.fileExists(atPath: wav)) // the file it came from stays
 
 // Transcripts past the limit go with their audio; recent ones and recordings still waiting stay.
 for f in ["2025-06-01 1000.md", "2025-06-01 1000.m4a", "2025-06-02 1000.md", "2026-12-01 1000.md", "2026-12-01 1000.m4a"] {
@@ -197,6 +252,11 @@ assert(ask("search_transcripts", ["query": "deploy", "from": "Dec 1"])["isError"
 assert(text(ask("get_transcript", ["name": "2026-12-01 0900", "from": "01:00", "to": "00:05:00"])) == "# Meeting\n\n10 min · 2 speakers\n\n**Speaker 1** [00:05:00]: Lunch?\n")
 assert(text(ask("get_transcript", ["name": "2026-12-01 0900", "to": "00:00:10"])).hasSuffix("2 speakers\n\n**Me** [00:00:10]: Deploying today, deploy everything, we keep deploying.\n"))
 assert(ask("get_transcript", ["name": "2026-12-01 0900", "from": "ten"])["isError"] as? Bool == true)
+note("2026-12-02 1000 Support call", [("Speaker 1", "00:00:03", "My zebra code is fine.")])
+Index.sync(folder: notes)
+assert(Index.search("zebra").count == 1)
+assert(text(ask("delete_meeting", ["name": "2026-12-02 1000 Support call"])).hasPrefix("Deleted"))
+assert(Index.search("zebra").isEmpty && Index.search("deploy").count == 1) // out of search at once, the rest untouched
 
 // Agents: a fake home, so the real Claude settings and the real claude command are never touched.
 let fakeHome = root.appendingPathComponent("Home"), fakeBin = fakeHome.appendingPathComponent(".local/bin")
