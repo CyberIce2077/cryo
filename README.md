@@ -114,7 +114,7 @@ Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into the meetings fold
 - **Recording:** which microphone to use, and whether to record system audio (on by default: it brings in the other people on the call, but also anything else your Mac plays).
 - **Automatic recording:** on or off, and per browser.
 - **Storage:** the meetings folder (`~/Meetings` by default; Cryo warns you to move existing meetings over first, since it only looks in one folder), and how long to keep recordings and transcripts.
-- **Agents:** connect Claude Code and Claude Desktop, or copy the command for any other app.
+- **Agents:** connect Claude Code and Claude Desktop, save the Cryo skill for upload, or copy the command for any other app.
 - **Launch at login.**
 
 ### Tips
@@ -126,6 +126,13 @@ Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into the meetings fold
 ## Connect agents
 
 The easy way: Cryo → Settings → **Agents** shows Claude Code and Claude Desktop with a **Connect** button each. Cryo sets them up for you: Claude Code through its `claude mcp add` command, Claude Desktop by adding Cryo to its settings file (after saving a backup copy next to it). It also offers to restart Claude Desktop. The first time you open Cryo, it offers this once if it finds either app.
+
+### Skill
+
+The [Cryo skill](Resources/SKILL.md) tells an agent when and how to use Cryo: answering questions about past meetings with the meeting and time, recaps (decisions, your action items and theirs, open questions), what you promised in calls, prep before a call with someone you've met, telling speakers apart by name, and transcribing audio or video files (deleting other people's calls afterwards).
+
+- **Claude Code:** **Connect** installs it in `~/.claude/skills/cryo`, Cryo keeps it up to date with each version, and **Remove** takes it out.
+- **Claude Desktop and other apps:** Settings → Agents → Cryo skill → **Save…** saves it as `cryo.zip` (a `cryo` folder with `SKILL.md`). Upload that in the app's skills settings.
 
 To set it up by hand, or for another app:
 

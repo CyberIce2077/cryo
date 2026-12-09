@@ -293,9 +293,38 @@ claudeJSON(#"{"mcpServers": {"cryo": {"type": "stdio", "command": "/opt/homebrew
 assert(Agents.state(.claudeCode) == .connected)
 claudeJSON(#"{"mcpServers": {"cryo": {"type": "stdio", "command": "/Users/x/cryo/build/Cryo.app/Contents/MacOS/Cryo", "args": ["mcp"]}}}"#)
 assert(Agents.state(.claudeCode) == .outdated)
+// The skill: written with Connect, kept in step with this version, removed with Remove, saved as a zip for uploads.
+let skillSource = root.appendingPathComponent("SKILL.md"), skillFile = fakeHome.appendingPathComponent(".claude/skills/cryo/SKILL.md")
+try! "v1".write(to: skillSource, atomically: true, encoding: .utf8)
+Agents.skill = skillSource
 try! Agents.connect(.claudeCode)
+assert(try! String(contentsOf: skillFile, encoding: .utf8) == "v1")
+try! "v2".write(to: skillSource, atomically: true, encoding: .utf8)
+Agents.updateSkill()
+assert(try! String(contentsOf: skillFile, encoding: .utf8) == "v2")
+let skillZip = root.appendingPathComponent("cryo.zip")
+try! Agents.saveSkill(to: skillZip)
+try! Agents.saveSkill(to: skillZip) // over an older one
+let listing = Process()
+listing.executableURL = URL(fileURLWithPath: "/usr/bin/zipinfo")
+listing.arguments = ["-1", skillZip.path]
+let zipOut = Pipe()
+listing.standardOutput = zipOut
+try! listing.run(); listing.waitUntilExit()
+assert(String(decoding: zipOut.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").contains("cryo/SKILL.md"))
 try! Agents.remove(.claudeCode)
+assert(!FileManager.default.fileExists(atPath: skillFile.deletingLastPathComponent().path)) // the empty folder goes too
+try! Agents.connect(.claudeCode)
+try! "mine".write(to: skillFile.deletingLastPathComponent().appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
+try! Agents.remove(.claudeCode)
+assert(!FileManager.default.fileExists(atPath: skillFile.path)
+    && FileManager.default.fileExists(atPath: skillFile.deletingLastPathComponent().appendingPathComponent("notes.md").path)) // not ours: kept
 assert(try! String(contentsOf: log, encoding: .utf8) == """
+    mcp remove cryo --scope user
+    mcp add cryo --scope user -- /opt/homebrew/bin/cryo mcp
+    mcp remove cryo --scope user
+
+    """ + """
     mcp remove cryo --scope user
     mcp add cryo --scope user -- /opt/homebrew/bin/cryo mcp
     mcp remove cryo --scope user

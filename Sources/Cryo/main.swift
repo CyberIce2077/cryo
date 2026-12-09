@@ -65,6 +65,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         refresh()
         next()
         AgentsPrompt.offer() // once, if a supported agent app isn't connected yet; checks in the background
+        DispatchQueue.global(qos: .utility).async { Agents.updateSkill() } // Claude Code's copy follows this version
     }
 
     func applicationWillTerminate(_: Notification) {

@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import ServiceManagement
+import UniformTypeIdentifiers
 
 /// Lays its content out from the top, so the scrolling Settings window starts at the top.
 private final class TopDown: NSView {
@@ -155,6 +156,10 @@ final class Settings: NSObject {
         let otherText = stack([label("Other apps"), note("Add it as a stdio MCP server in the app’s settings"), command], spacing: 1)
         otherText.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let other = stack([iconTile("point.3.connected.trianglepath.dotted", .systemIndigo), otherText, copy], vertical: false, spacing: 10)
+        // The skill: Claude Code gets it with Connect; other apps take it as an upload.
+        let saveSkill = FlatButton("Save…", height: 24, target: self, action: #selector(saveSkillZip))
+        saveSkill.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        let skillRow = featureRow("book.closed.fill", "Cryo skill", note("Recaps, your promises, call prep. Connect adds it to Claude Code; save it for Claude Desktop"), saveSkill, tint: .systemGreen)
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         let icon = NSImageView(image: NSApp.applicationIconImage)
@@ -178,7 +183,7 @@ final class Settings: NSObject {
                 featureRow("folder.fill", "Meetings folder", folderPath, changeButton, tint: .systemCyan),
                 featureRow("clock.arrow.circlepath", "Keep recordings", note("Audio is then deleted for good"), picker(keepPicker, #selector(keepChanged)), tint: .systemBlue),
                 featureRow("doc.text", "Keep transcripts", note("Older transcripts are deleted for good"), picker(transcriptPicker, #selector(keepTranscriptsChanged)), tint: .systemTeal),
-            ]) + group("Agents", [agentsIntro()] + agents.views + [other]) + group("System", [
+            ]) + group("Agents", [agentsIntro()] + agents.views + [skillRow, other]) + group("System", [
                 featureRow("power", "Launch at login", note("Start Cryo when you log in"), login, tint: .systemGray),
             ]),
             spacing: 8)
@@ -348,6 +353,17 @@ final class Settings: NSObject {
         Meetings.keepTranscriptDays = transcriptChoices[transcriptPicker.indexOfSelectedItem].0
         Meetings.purgeTranscripts()
         onChange()
+    }
+
+    @objc private func saveSkillZip() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "cryo.zip"
+        panel.allowedContentTypes = [.zip]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try Agents.saveSkill(to: url)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch { NSAlert(error: error).runModal() }
     }
 
     @objc private func copyCommand() {

@@ -15,7 +15,7 @@ SIGN ?= -
 
 # Built with SwiftPM for its one dependency (FluidAudio), then wrapped into an app bundle.
 # Tracks the binary, not the bundle folder: the folder's timestamp never changes, so make would rebuild every time.
-$(BIN): Package.swift Sources/Cryo/*.swift Info.plist Resources/AppIcon.icns $(wildcard $(KC))
+$(BIN): Package.swift Sources/Cryo/*.swift Info.plist Resources/AppIcon.icns Resources/SKILL.md $(wildcard $(KC))
 	swift build -c release --arch arm64
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp "$$(swift build -c release --arch arm64 --show-bin-path)/Cryo" $(BIN)
@@ -23,7 +23,7 @@ $(BIN): Package.swift Sources/Cryo/*.swift Info.plist Resources/AppIcon.icns $(w
 	@# (invisible card borders and buttons in dark mode). Stamp the SDK it was really built with, like a swiftc build.
 	vtool -set-build-version macos 14.2 $$(xcrun --show-sdk-version) -replace -output $(BIN) $(BIN)
 	cp Info.plist $(APP)/Contents/
-	cp Resources/AppIcon.icns $(APP)/Contents/Resources/
+	cp Resources/AppIcon.icns Resources/SKILL.md $(APP)/Contents/Resources/
 	@[ "$(SIGN)" != "Cryo Developer" ] || security unlock-keychain -p cryo $(KC)
 	codesign --force --sign "$(SIGN)" $(if $(filter Cryo,$(SIGN)),--keychain $(KC)) $(APP)
 	@# Keep the build copy out of macOS's app registry, so `open -a Cryo` and Spotlight always find the installed app.

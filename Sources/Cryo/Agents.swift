@@ -1,6 +1,6 @@
 import AppKit
 
-/// Connects Cryo's MCP server to Claude Code (through its `claude` CLI) and Claude Desktop (through its config file).
+/// Connects Cryo's MCP server to Claude Code (through its `claude` CLI, plus Cryo's skill) and Claude Desktop (through its config file).
 enum Agents {
     enum Client: CaseIterable {
         case claudeCode, claudeDesktop
@@ -27,6 +27,37 @@ enum Agents {
     static var command: String = ["/opt/homebrew/bin/cryo", "/usr/local/bin/cryo", "/Applications/Cryo.app/Contents/MacOS/Cryo"]
         .first { FileManager.default.isExecutableFile(atPath: $0) } ?? Bundle.main.executablePath ?? "cryo"
 
+    /// The skill that teaches agents to use Cryo (recaps, promises, call prep, transcribing files), shipped in the app.
+    static var skill: URL? = Bundle.main.url(forResource: "SKILL", withExtension: "md")
+    private static var skillFile: URL { home.appendingPathComponent(".claude/skills/cryo/SKILL.md") }
+
+    /// Claude Code's copy of the skill, written on Connect. Rewritten whenever it differs from this version's, so it
+    /// follows Cryo's updates.
+    static func installSkill() throws {
+        guard let skill, let data = try? Data(contentsOf: skill), (try? Data(contentsOf: skillFile)) != data else { return }
+        try FileManager.default.createDirectory(at: skillFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: skillFile, options: .atomic)
+    }
+
+    /// At launch: brings the skill up to date for Claude Code when Cryo is connected there (also for connections made
+    /// before the skill shipped).
+    static func updateSkill() {
+        if FileManager.default.fileExists(atPath: skillFile.path) || state(.claudeCode) == .connected { try? installSkill() }
+    }
+
+    /// The skill as a zip of a "cryo" folder holding SKILL.md, the layout apps take skill uploads in (Claude Desktop).
+    static func saveSkill(to zip: URL) throws {
+        guard let skill else { throw Failure("This copy of Cryo has no skill file.") }
+        let fm = FileManager.default, dir = fm.temporaryDirectory.appendingPathComponent("cryo-skill-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: dir.appendingPathComponent("cryo"), withIntermediateDirectories: true)
+        try fm.copyItem(at: skill, to: dir.appendingPathComponent("cryo/SKILL.md"))
+        try? fm.removeItem(at: zip)
+        guard run("/usr/bin/ditto", ["-c", "-k", "--keepParent", dir.appendingPathComponent("cryo").path, zip.path], timeout: 10)?.status == 0 else {
+            throw Failure("Couldn't save the skill to \(zip.path).")
+        }
+    }
+
     private static var desktopConfig: URL { home.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json") }
 
     static func state(_ c: Client) -> State {
@@ -44,6 +75,7 @@ enum Agents {
             _ = try claude(["mcp", "remove", "cryo", "--scope", "user"])
             let r = try claude(["mcp", "add", "cryo", "--scope", "user", "--", command, "mcp"])
             if r.status != 0 { throw Failure(short(r.err) ?? "Claude Code couldn't add Cryo.") }
+            try installSkill()
         case .claudeDesktop:
             try editDesktop { $0["cryo"] = ["command": command, "args": ["mcp"]] }
         }
@@ -54,6 +86,8 @@ enum Agents {
         case .claudeCode:
             let r = try claude(["mcp", "remove", "cryo", "--scope", "user"])
             if r.status != 0 && state(.claudeCode) != .notConnected { throw Failure(short(r.err) ?? "Claude Code couldn't remove Cryo.") }
+            try? FileManager.default.removeItem(at: skillFile)
+            rmdir(skillFile.deletingLastPathComponent().path) // only when empty: never anything the user put there
         case .claudeDesktop:
             guard FileManager.default.fileExists(atPath: desktopConfig.path) else { return }
             try editDesktop { $0["cryo"] = nil }
