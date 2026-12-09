@@ -1,8 +1,9 @@
 import AVFoundation
 import FluidAudio
 
-/// Turns a finished recording into `~/Meetings/<name>.md` and `<name>.m4a`, then deletes the raw tracks.
-/// An imported file (`source`) becomes a single call track first. Models are loaded per job and released after,
+/// Turns a finished recording into `~/Meetings/<name>.md` and `<name>.m4a` (mic and call as separate tracks), then
+/// deletes the raw tracks. A file (`source`) is taken apart into tracks first: a single call track, or for a Cryo
+/// recording transcribed again, its mic and call tracks. Models are loaded per job and released after,
 /// so Cryo stays small while idle.
 enum Transcriber {
     static func run(_ name: String, source: URL? = nil, status: @escaping @Sendable (String) -> Void) async throws {
@@ -10,7 +11,7 @@ enum Transcriber {
         let deleteAudio = source.map(Meetings.deletesAudio) ?? false // import_file's delete_audio
         if let source {
             status("Reading \(source.lastPathComponent)…")
-            try await extract(source, into: dir)
+            try await extract(source, into: dir, split: Meetings.isRecording(name))
         }
         let mic = dir.appendingPathComponent("mic.caf"), call = dir.appendingPathComponent("call.caf")
         let seconds = max(length(mic), length(call))
@@ -48,7 +49,7 @@ enum Transcriber {
         let folder = Meetings.folder // read once, so audio and transcript land together even if Settings changes it now
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if Meetings.all(in: folder).first(where: { $0.name == name })?.audio == nil { // never replace a file that was dropped in
-            try mix([mic, call], to: folder.appendingPathComponent(name + ".m4a"))
+            try await save([mic, call], to: folder.appendingPathComponent(name + ".m4a"))
         }
         let turns = Transcript.turns(me: me, others: others, segments: segments)
         let md = Transcript.markdown(title: "Meeting " + Meetings.title(name), duration: seconds, turns: turns)
@@ -57,32 +58,35 @@ enum Transcriber {
         try FileManager.default.removeItem(at: dir)
     }
 
-    /// The audio of any file AVFoundation reads (audio or video), as a 16 kHz mono call track. Written next door and
-    /// moved in when complete, so a half-read file never looks like a recording waiting for transcription.
-    static func extract(_ source: URL, into dir: URL) async throws {
+    /// The audio of any file AVFoundation reads (audio or video), as a 16 kHz mono call track. A Cryo recording saved
+    /// with two tracks (`split`) gives back its mic track too, so "Me" survives transcribing it again. Written next door
+    /// and moved in when complete, so a half-read file never looks like a recording waiting for transcription.
+    static func extract(_ source: URL, into dir: URL, split: Bool = false) async throws {
         let asset = AVURLAsset(url: source)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
-            throw Failure("\(source.lastPathComponent) has no audio.")
-        }
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
-        ])
-        reader.add(output)
-        reader.startReading()
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !tracks.isEmpty else { throw Failure("\(source.lastPathComponent) has no audio.") }
+        let names = split && tracks.count == 2 ? ["mic.caf", "call.caf"] : ["call.caf"]
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temp) }
-        var out: Track? = try Track(temp.appendingPathComponent("call.caf"))
-        while let sample = output.copyNextSampleBuffer(), let block = CMSampleBufferGetDataBuffer(sample) {
-            var samples = [Float](repeating: 0, count: CMBlockBufferGetDataLength(block) / 4)
-            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: samples.count * 4, destination: &samples)
-            out?.append(samples, count: samples.count, rate: 16000)
-        }
-        out = nil // closes the file
-        guard reader.status == .completed else {
-            throw Failure("Couldn't read \(source.lastPathComponent): \(reader.error?.localizedDescription ?? "unknown error").")
+        for (track, name) in zip(tracks, names) {
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
+            ])
+            reader.add(output)
+            reader.startReading()
+            var out: Track? = try Track(temp.appendingPathComponent(name))
+            while let sample = output.copyNextSampleBuffer(), let block = CMSampleBufferGetDataBuffer(sample) {
+                var samples = [Float](repeating: 0, count: CMBlockBufferGetDataLength(block) / 4)
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: samples.count * 4, destination: &samples)
+                out?.append(samples, count: samples.count, rate: 16000)
+            }
+            out = nil // closes the file
+            guard reader.status == .completed else {
+                throw Failure("Couldn't read \(source.lastPathComponent): \(reader.error?.localizedDescription ?? "unknown error").")
+            }
         }
         try FileManager.default.createDirectory(at: Meetings.pending, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: dir)
@@ -94,31 +98,35 @@ enum Transcriber {
         return Double(f.length) / f.fileFormat.sampleRate
     }
 
-    /// Both tracks summed into one mono AAC file to listen back to (about 15 MB an hour).
-    static func mix(_ tracks: [URL], to url: URL) throws {
-        let files = tracks.compactMap { try? AVAudioFile(forReading: $0) }
-        guard let format = files.first?.processingFormat else { return }
-        let out = try AVAudioFile(forWriting: url, settings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000,
-        ], commonFormat: .pcmFormatFloat32, interleaved: false)
-        let chunk: AVAudioFrameCount = 16000 * 10
-        let sum = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk)!
-        let part = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk)!
-        while true {
-            sum.frameLength = 0
-            for f in files {
-                part.frameLength = 0
-                try? f.read(into: part, frameCount: chunk)
-                if part.frameLength > sum.frameLength {
-                    // Zero the new tail before adding into it.
-                    (sum.floatChannelData![0] + Int(sum.frameLength)).update(repeating: 0, count: Int(part.frameLength - sum.frameLength))
-                    sum.frameLength = part.frameLength
-                }
-                for i in 0..<Int(part.frameLength) { sum.floatChannelData![0][i] += part.floatChannelData![0][i] }
+    /// The mic and call tracks as one AAC file with two mono tracks, mic first (about 30 MB an hour). Players play both
+    /// together; `extract` takes them apart again.
+    static func save(_ tracks: [URL], to url: URL) async throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let composition = AVMutableComposition()
+        for (i, track) in tracks.enumerated() {
+            guard let input = try? AVAudioFile(forReading: track) else { continue } // not recorded
+            let aac = temp.appendingPathComponent("\(i).m4a")
+            do { // closes the AAC file before it's read
+                let out = try AVAudioFile(forWriting: aac, settings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: input.processingFormat.sampleRate,
+                    AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000,
+                ], commonFormat: .pcmFormatFloat32, interleaved: false)
+                let buffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 16000 * 10)!
+                while (try? input.read(into: buffer)) != nil, buffer.frameLength > 0 { try out.write(from: buffer) }
             }
-            guard sum.frameLength > 0 else { break }
-            for i in 0..<Int(sum.frameLength) { sum.floatChannelData![0][i] = min(max(sum.floatChannelData![0][i], -1), 1) }
-            try out.write(from: sum)
+            let asset = AVURLAsset(url: aac)
+            guard let source = try await asset.loadTracks(withMediaType: .audio).first else { continue }
+            let range = try await source.load(.timeRange)
+            try composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)?
+                .insertTimeRange(range, of: source, at: .zero)
         }
+        guard !composition.tracks.isEmpty,
+              let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else { return }
+        export.outputURL = url
+        export.outputFileType = .mp4 // .m4a cuts every track to the first one's length (same container otherwise)
+        await export.export()
+        if let error = export.error { throw error }
     }
 }
