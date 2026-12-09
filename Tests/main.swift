@@ -64,8 +64,51 @@ assert(text(call("get_transcript", ["name": "2026-12-08 1430"])) == md)
 assert(call("get_transcript", ["name": "2026-12-08 1500"])["isError"] as? Bool == true)
 assert(call("get_transcript", ["name": "../../.ssh/id_rsa"])["isError"] as? Bool == true)
 let tools = MCP.handle(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])!["result"] as! JSON
-assert((tools["tools"] as! [JSON]).count == 3)
+assert((tools["tools"] as! [JSON]).count == 4)
 assert(MCP.handle(["jsonrpc": "2.0", "method": "notifications/initialized"]) == nil)
+
+// MCP: import a file to transcribe. A copy, complete before it shows up, never over another meeting unless asked.
+let inbox = root.appendingPathComponent("Inbox"), downloads = root.appendingPathComponent("Downloads")
+try! FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+for f in ["RE12.mp3", "RE34.WAV", "notes.txt"] { FileManager.default.createFile(atPath: downloads.appendingPathComponent(f).path, contents: Data(f.utf8)) }
+func put(_ args: JSON) -> JSON {
+    MCP.handle(["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "import_file", "arguments": args]], folder: inbox, pending: pending)!["result"] as! JSON
+}
+func inboxFiles() -> [String] { (try! FileManager.default.contentsOfDirectory(atPath: inbox.path)).sorted() }
+let mp3 = downloads.appendingPathComponent("RE12.mp3").path, wav = downloads.appendingPathComponent("RE34.WAV").path
+let got = try! JSONSerialization.jsonObject(with: Data(text(put(["path": mp3, "name": " 2026-12-08 2105 Support call "])).utf8)) as! JSON
+assert(got["name"] as? String == "2026-12-08 2105 Support call" && got["transcript_ready"] as? Bool == false && got["details"] as? String == "Not transcribed", "\(got)")
+assert(got["start"] as? String == MCP.iso.string(from: Meetings.date(of: "2026-12-08 2105")!)) // dated by its name
+assert(inboxFiles() == ["2026-12-08 2105 Support call.mp3"]) // no temporary file left behind
+assert(try! Data(contentsOf: inbox.appendingPathComponent("2026-12-08 2105 Support call.mp3")) == Data("RE12.mp3".utf8))
+assert(FileManager.default.fileExists(atPath: mp3)) // the original stays
+assert(text(put(["path": "~/../../" + mp3.dropFirst()])).contains("\"name\":\"RE12\"")) // ~ works; default name: the file's
+assert(put(["path": mp3])["isError"] as? Bool == true) // RE12 is taken
+assert(inboxFiles() == ["2026-12-08 2105 Support call.mp3", "RE12.mp3"])
+try! "# x\n\n1 min · 1 speaker\n".write(to: inbox.appendingPathComponent("RE12.md"), atomically: true, encoding: .utf8)
+var discarded: [String] = []
+MCP.discard = { discarded.append($0.lastPathComponent); try FileManager.default.removeItem(at: $0) } // the real one uses the Trash
+assert(text(put(["path": wav, "name": "RE12", "replace": true])).contains("\"transcript_ready\":false"))
+assert(discarded.sorted() == ["RE12.md", "RE12.mp3"] && inboxFiles() == ["2026-12-08 2105 Support call.mp3", "RE12.wav"], "\(inboxFiles())")
+for bad: JSON in [["path": downloads.appendingPathComponent("notes.txt").path], ["path": "RE12.mp3"], ["path": downloads.path + "/nope.mp3"],
+                  ["path": downloads.path], ["path": wav, "name": "../x"], ["path": wav, "name": ".x"], ["path": wav, "name": "  "],
+                  ["path": wav, "name": "2026-12-08 1500", "replace": true]] { // the last one is still waiting for transcription
+    assert(put(bad)["isError"] as? Bool == true, "\(bad)")
+}
+assert(inboxFiles() == ["2026-12-08 2105 Support call.mp3", "RE12.wav"] && discarded.count == 2)
+
+// get_transcript waits for a transcript when asked.
+func read(_ args: JSON) -> JSON {
+    MCP.handle(["jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": ["name": "get_transcript", "arguments": args]], folder: inbox, pending: pending)!["result"] as! JSON
+}
+let notReady = read(["name": "RE12"])
+assert(notReady["isError"] as? Bool == true && text(notReady).contains("not transcribed. Pass wait_seconds"), text(notReady))
+let waitStart = Date()
+assert(text(read(["name": "RE12", "wait_seconds": 1])).contains("after 1 s") && Date().timeIntervalSince(waitStart) >= 1)
+DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+    try! "# RE12\n\n1 min · 1 speaker\n\n**Speaker 1** [00:00:01]: Hello.\n".write(to: inbox.appendingPathComponent("RE12.md"), atomically: true, encoding: .utf8)
+}
+assert(text(read(["name": "RE12", "wait_seconds": 30])).hasSuffix("Hello.\n"))
 
 // Transcripts past the limit go with their audio; recent ones and recordings still waiting stay.
 for f in ["2025-06-01 1000.md", "2025-06-01 1000.m4a", "2025-06-02 1000.md", "2026-12-01 1000.md", "2026-12-01 1000.m4a"] {

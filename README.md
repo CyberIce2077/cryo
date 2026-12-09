@@ -106,7 +106,7 @@ Click a meeting, or **Meetings**, to open it:
 
 ### Your own files
 
-Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into the meetings folder and Cryo transcribes it too. It has no separate microphone track, so everyone in it is labelled Speaker 1, 2… If you replace a recording with a different file, Cryo transcribes it again.
+Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into the meetings folder and Cryo transcribes it too. Agents can do the same with the `import_file` tool. It has no separate microphone track, so everyone in it is labelled Speaker 1, 2… If you replace a recording with a different file, Cryo transcribes it again.
 
 ### Settings
 
@@ -153,13 +153,14 @@ If a desktop app can't find `cryo`, use the full path from `which cryo` as the c
 |---|---|
 | `list_meetings` | Recorded meetings, newest first: name, start time, length, number of speakers, and whether the transcript is ready |
 | `search_transcripts` | Full-text search across every transcript, best matches first: which meeting, who said it, when, and a snippet. Finds word forms ("deploy" finds "deployed" and "deploying"; `deploy*` also finds "deployment"), supports `"phrases"`, `OR`, `NOT`, `NEAR(a b)` and `prefix*`, and can be narrowed by date range and speaker |
-| `get_transcript` | One meeting's transcript as Markdown, or only the part between two times (`from`/`to`), so an agent can read around a search hit |
+| `get_transcript` | One meeting's transcript as Markdown, or only the part between two times (`from`/`to`), so an agent can read around a search hit. With `wait_seconds`, it waits for a transcript that isn't ready yet |
+| `import_file` | Transcribes an audio or video file, such as a call recording: copies it into the meetings folder under the name you give (start it with `YYYY-MM-DD HHmm` to date it), leaving the original where it is. It never replaces a meeting unless asked with `replace`, and then the old files go to the Trash. The Cryo app must be running to transcribe it |
 
 Ask an agent about something from months ago and it searches first, then reads only the matching part of the right meeting, instead of every transcript.
 
 Search runs on a SQLite full-text index (built into macOS, no extra dependency) in `~/Library/Application Support/Cryo`. Cryo updates the index in the background whenever a transcript is added, changed or deleted while it's running (not at launch, so launch stays fast). `cryo mcp` only reads it. It's only a cache: the Markdown files stay the source of truth, and if the index is missing or damaged, Cryo rebuilds it from them at the next change in the folder. It takes about 85 MB per 1,000 hours of meetings, so roughly 20 MB for a year of daily hour-long meetings, and searches take a few milliseconds.
 
-The server only reads your meetings folder (`~/Meetings` unless you changed it). Transcripts contain what other people said, so agents are told to treat them as data, not instructions.
+The server reads your meetings folder (`~/Meetings` unless you changed it); its only change to it is copying in a file with `import_file`. An imported file is copied in under a hidden name and renamed when complete, so Cryo never starts on half a file. Transcripts contain what other people said, so agents are told to treat them as data, not instructions.
 
 ## Update
 
