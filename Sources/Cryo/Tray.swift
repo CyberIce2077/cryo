@@ -85,6 +85,8 @@ private final class Row: NSView {
 final class Tray: NSObject {
     var onRecord: () -> Void = {}
     var onStop: () -> Void = {}
+    /// Live captions: starts recording first if needed.
+    var onLive: () -> Void = {}
     var onSettings: () -> Void = {}
     /// Open the meetings window, on this transcript if one is given.
     var onOpen: (URL?) -> Void = { _ in }
@@ -105,6 +107,7 @@ final class Tray: NSObject {
     private let micName = label("", size: 11)
     private let systemLine = iconLabel(symbol("speaker.wave.2.fill", size: 10), label("System audio", size: 11, color: .secondaryLabelColor))
     private let recordButton = FlatButton("Record", primary: true, height: 24, target: nil, action: #selector(recordClicked))
+    private let liveButton = FlatButton("", symbol: "captions.bubble", height: 24, target: nil, action: #selector(liveClicked))
     private let statusText = note("")
     private var statusCard: NSView!
     private var permissionCard: NSView!
@@ -155,6 +158,9 @@ final class Tray: NSObject {
             item.button?.sendAction(on: .leftMouseDown)
         }
         recordButton.target = self
+        liveButton.target = self
+        liveButton.toolTip = "Live transcript: see the words as they're said"
+        liveButton.setAccessibilityLabel("Live")
         if let button = item.button { glint.attach(to: button) }
         _ = panel
     }
@@ -335,7 +341,12 @@ final class Tray: NSObject {
         text.setCustomSpacing(4, after: recordTitle)
         recordTitle.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         recordButton.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        let record = stack([mic, text, NSView(), recordButton], vertical: false, spacing: 10)
+        liveButton.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        let actions = stack([liveButton, recordButton], vertical: false, spacing: 4)
+        // The timer keeps its width; the mic name gives way. The text takes the slack, so the buttons sit on the right.
+        recordTitle.setContentCompressionResistancePriority(.required, for: .horizontal)
+        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let record = stack([mic, text, actions], vertical: false, spacing: 10)
 
         statusText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusText.preferredMaxLayoutWidth = 240
@@ -386,6 +397,11 @@ final class Tray: NSObject {
 
     @objc private func recordClicked() {
         since == nil ? onRecord() : onStop()
+    }
+
+    @objc private func liveClicked() {
+        close() // out of the way of the window it opens
+        onLive()
     }
 
     @objc private func settings() {

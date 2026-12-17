@@ -24,6 +24,23 @@ assert(Transcript.markdown(title: "M", duration: 20, turns: []).contains("1 min 
 let shown = Browser.render(md).string
 assert(shown.hasPrefix("Meeting\n1 h 02 min · 3 speakers\nSpeaker 1\t00:00:00\tHi all.\nMe\t00:00:02\tHello, Ann here.\n") && !shown.contains("**"), shown)
 
+// Live captions: tokens join into words across batches, mic words wait until the call is heard past them, echo goes.
+func tok(_ text: String, _ start: Double) -> Word { Word(text: text, start: start, end: start + 0.2) }
+var live = LiveText(call: true)
+live.add(mic: [tok("▁Hel", 0), tok("lo", 0.2), tok("<blank>", 0.3), tok("▁there", 0.5)], heardUntil: 0.6)
+live.add(call: [tok("▁Good", 1.0)], heardUntil: 1)
+assert(live.me.isEmpty && live.others.isEmpty) // the call isn't heard far enough yet; "Good" may go on
+live.add(mic: [tok("▁good", 1.05), tok("▁Bob.", 3)], heardUntil: 3.3)
+live.add(call: [tok("▁morning.", 1.4)], heardUntil: 6)
+assert(live.me.map(\.text) == ["Hello", "there"] && live.others.map(\.text) == ["Good", "morning."], "\(live.me.map(\.text))") // "good" was echo; "Bob." may go on
+live.finish()
+assert(live.turns.map(\.speaker) == ["Me", "Them"] && live.turns.map(\.text) == ["Hello there Bob.", "Good morning."], "\(live.turns.map(\.text))")
+var talk = LiveText(call: false) // mic only: shown at once, no labels
+talk.add(mic: [tok("▁Welcome", 0), tok("▁all.", 0.4)], heardUntil: 0.8)
+assert(talk.turns.map(\.speaker) == [""] && talk.turns.map(\.text) == ["Welcome"]) // "all." may go on
+talk.add(mic: [], heardUntil: 1.5)
+assert(talk.turns.map(\.text) == ["Welcome all."]) // decoded past it: done
+
 // The folder: listing, names, and the one-week audio limit.
 let root = FileManager.default.temporaryDirectory.appendingPathComponent("cryo-check-\(UUID().uuidString)")
 let folder = root.appendingPathComponent("Meetings"), pending = root.appendingPathComponent("Recordings")

@@ -7,6 +7,14 @@ final class Track {
     private let file: AVAudioFile
     private var converter: AVAudioConverter?
     private let lock = NSLock()
+    private var listener: (([Float]) -> Void)?
+
+    /// Live captions: gets each batch of 16 kHz samples, on the audio thread; nil stops it.
+    func listen(_ f: (([Float]) -> Void)?) {
+        lock.lock()
+        listener = f
+        lock.unlock()
+    }
 
     init(_ url: URL) throws {
         file = try AVAudioFile(forWriting: url, settings: [
@@ -33,6 +41,7 @@ final class Track {
             return fed ? nil : buffer
         }
         try? file.write(from: out)
+        listener?(Array(UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))))
     }
 }
 
@@ -71,6 +80,15 @@ final class Recorder {
             current = nil
             let keep = Recorder.keep(dir)
             DispatchQueue.main.async { done(keep) }
+        }
+    }
+
+    /// Live captions for the current recording: each track's samples as they're recorded (after its start, if that's
+    /// still going). A track that isn't recorded never calls.
+    static func listen(mic: @escaping ([Float]) -> Void, call: @escaping ([Float]) -> Void) {
+        queue.async {
+            current?.mic?.listen(mic)
+            current?.call?.listen(call)
         }
     }
 

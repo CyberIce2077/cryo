@@ -10,6 +10,8 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     private let calls = CallWatch()
     private var automatic = false // started because a browser took the mic: only these stop on their own
     private let browser = Browser()
+    private var live: Live? // captions for the current recording, once asked for
+    private let liveWindow = LiveWindow()
     /// The job being transcribed; the queue itself is in SQLite (Jobs).
     private var current: String?
     private var status: String?
@@ -21,6 +23,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     func applicationDidFinishLaunching(_: Notification) {
         tray.onRecord = { [weak self] in self?.record() }
         tray.onStop = { [weak self] in self?.stop() }
+        tray.onLive = { [weak self] in self?.showLive() }
         tray.onSettings = { [weak self] in self?.settings.show() }
         tray.onOpen = { [weak self] in self?.browser.show(selecting: $0) }
         tray.onDelete = { [weak self] in
@@ -117,7 +120,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     // MARK: Recording
 
     /// `app`: started on its own because that browser took the mic for a call.
-    private func record(_ app: AutoRecord.App? = nil) {
+    private func record(_ app: AutoRecord.App? = nil, live: Bool = false) {
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async { [self] in
                 guard granted else {
@@ -135,14 +138,36 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
                 refresh()
                 Recorder.start(into: Meetings.pending.appendingPathComponent(name), systemAudio: Meetings.systemAudio) { [self] error in
                     if let error {
-                        if recording?.name == name { recording = nil; automatic = false }
+                        if recording?.name == name { recording = nil; automatic = false; stopLive() }
                         show(problem: error.localizedDescription)
                     } else if let app, recording?.name == name {
                         notify("recording-started", "Recording started", "\(app.name) is using the microphone", category: "recording")
                     }
                 }
+                if live { showLive() } // its listener is queued after the start, so it gets the first samples
             }
         }
+    }
+
+    /// Live captions for the current recording, starting one if there's none.
+    private func showLive() {
+        guard recording != nil else { return record(live: true) }
+        liveWindow.show()
+        guard live == nil else { return }
+        liveWindow.start()
+        let l = Live(systemAudio: Meetings.systemAudio)
+        l.onChange = { [weak self, weak l] text, status in
+            guard let self, live === l || live == nil else { return } // not an older recording's last words
+            liveWindow.update(text, status: status)
+        }
+        live = l
+    }
+
+    private func stopLive() {
+        guard let live else { return }
+        live.stop()
+        self.live = nil
+        liveWindow.stopped()
     }
 
     private func stop(byHand: Bool = true) {
@@ -151,6 +176,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["recording-started"])
         guard let name = recording?.name else { return }
         recording = nil
+        stopLive() // it decodes the last words, then lets go of the models
         refresh()
         Recorder.stop(Meetings.pending.appendingPathComponent(name)) { [self] keep in
             if keep { Jobs.add(name) }

@@ -102,3 +102,82 @@ enum Transcript {
         return md
     }
 }
+
+/// Live captions from two streaming models, mic (Me) and call (Them). Tokens arrive in batches, each track's in time
+/// order. A mic word is shown once the call has been heard past it, so echo of the call is dropped as in the transcript.
+struct LiveText {
+    static let them = "Them"
+    private(set) var me: [Word] = []
+    private(set) var others: [Word] = []
+    private var unchecked: [Word] = [] // mic words not yet compared with the call
+    private var micTail: Word? // the last word of each track, which the next batch may continue
+    private var callTail: Word?
+    private var heard: Double // the call is decoded up to here
+
+    /// `call`: system audio is recorded too. Without it, mic words show at once.
+    init(call: Bool) { heard = call ? 0 : .infinity }
+
+    /// `heardUntil`: how far the track is decoded, so a word ending well before it is complete, and on the call, no
+    /// echo of mic words before it can still turn up.
+    mutating func add(mic tokens: [Word], heardUntil: Double) {
+        unchecked += LiveText.join(tokens, &micTail, until: heardUntil)
+        settle()
+    }
+
+    mutating func add(call tokens: [Word], heardUntil: Double) {
+        others += LiveText.join(tokens, &callTail, until: heardUntil)
+        heard = max(heard, heardUntil)
+        settle()
+    }
+
+    /// Both streams are done: the held-back words count too.
+    mutating func finish() {
+        unchecked += [micTail].compactMap { $0 }.filter { !$0.text.isEmpty }
+        others += [callTail].compactMap { $0 }.filter { !$0.text.isEmpty }
+        micTail = nil
+        callTail = nil
+        heard = .infinity
+        settle()
+    }
+
+    /// Labelled only once both sides have spoken; a talk heard through the mic is just text.
+    var turns: [Turn] {
+        let both = !me.isEmpty && !others.isEmpty
+        let mine = Transcript.group(me.map { ($0, both ? Transcript.me : "") }, pause: 3)
+        let theirs = Transcript.group(others.map { ($0, both ? LiveText.them : "") }, pause: 3)
+        return (mine + theirs).sorted { $0.start < $1.start }
+    }
+
+    var isEmpty: Bool { me.isEmpty && others.isEmpty }
+
+    private mutating func settle() {
+        let ready = unchecked.prefix { $0.end + 1.5 <= heard }
+        guard let first = ready.first else { return }
+        unchecked.removeFirst(ready.count)
+        // Only call words near these can be their echo; the call's words are in time order.
+        let from = others.lastIndex { $0.start < first.start - 3 }.map { $0 + 1 } ?? 0
+        me += Transcript.withoutEcho(Array(ready), call: Array(others[from...]), window: 1.5)
+    }
+
+    /// Model tokens into words: a token starting with a space or "▁" begins a word, any other continues the last one.
+    /// The last word is held back in `tail`, since the next batch may continue it, until the track is decoded past it.
+    static func join(_ tokens: [Word], _ tail: inout Word?, until: Double) -> [Word] {
+        var words: [Word] = []
+        for t in tokens {
+            let starts = t.text.hasPrefix(" ") || t.text.hasPrefix("▁")
+            let text = t.text.trimmingCharacters(in: CharacterSet(charactersIn: " ▁"))
+            guard !text.isEmpty || starts, !(text.hasPrefix("<") && text.hasSuffix(">")) else { continue } // <blank>, <pad>
+            if let w = tail, !starts {
+                tail = Word(text: w.text + text, start: w.start, end: t.end)
+            } else {
+                if let w = tail, !w.text.isEmpty { words.append(w) }
+                tail = Word(text: text, start: t.start, end: t.end)
+            }
+        }
+        if let w = tail, w.end + 0.5 < until { // a pause after it: the word is done
+            if !w.text.isEmpty { words.append(w) }
+            tail = nil
+        }
+        return words
+    }
+}
