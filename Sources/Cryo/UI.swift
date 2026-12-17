@@ -255,6 +255,9 @@ func meetingMenu(_ meetings: [Meeting], retry: ((Meeting) -> Void)?, delete: (()
     menu.addItem(MenuItem(meetings.count > 1 ? "Copy Names" : "Copy Name") { copy(meetings.map(\.name).joined(separator: "\n")) })
     let transcript = one?.transcript.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     menu.addItem(MenuItem("Copy Transcript", transcript.map { text in { copy(text) } }))
+    if let live = one?.live.flatMap({ try? String(contentsOf: $0, encoding: .utf8) }) {
+        menu.addItem(MenuItem("Copy Live Transcript") { copy(live) })
+    }
     if let one, one.failure != nil, let retry { menu.addItem(MenuItem("Try Again") { retry(one) }) }
     menu.addItem(.separator())
     menu.addItem(MenuItem(meetings.count > 1 ? "Move \(meetings.count) to Trash" : "Move to Trash", delete))

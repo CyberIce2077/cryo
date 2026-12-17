@@ -17,6 +17,7 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
     private let heading = label("", size: 18)
     private let header = NSStackView()
     private var tab: Int? // picked by hand for this meeting; nil: Live until there's a transcript
+    private var tabFor: [String] = [] // the selection `tab` belongs to: a reload (Try Again, a job ending) keeps it
     private var file: URL? // what the text shows
     private var page: String? // which meeting and tab, so a redraw of the same one keeps its scroll position
     private let table = List()
@@ -108,6 +109,7 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         for i in 0 ..< 2 { tabs.setWidth(96, forSegment: i) }
         heading.font = .systemFont(ofSize: 18, weight: .semibold)
         heading.lineBreakMode = .byTruncatingTail
+        heading.isSelectable = true // select and copy the title, as when it was part of the text
         heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         header.orientation = .vertical
         header.alignment = .leading
@@ -280,7 +282,8 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         if let playing = Player.shared.playing, !selected.contains(where: { $0.audio?.standardizedFileURL == playing.standardizedFileURL }) {
             Player.shared.stop()
         }
-        tab = nil
+        let names = selected.map(\.name)
+        if names != tabFor { tab = nil; tabFor = names }
         update()
     }
 

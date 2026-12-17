@@ -40,8 +40,12 @@ enum Transcriber {
             status("Telling speakers apart…")
             let diarizer = OfflineDiarizerManager()
             try await diarizer.prepareModels()
-            segments = try await diarizer.process(call).segments.map {
-                Segment(speaker: $0.speakerId, start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds))
+            do {
+                segments = try await diarizer.process(call).segments.map {
+                    Segment(speaker: $0.speakerId, start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds))
+                }
+            } catch OfflineDiarizationError.noSpeechDetected {
+                // Too little call audio to tell voices apart (a few seconds): keep the words, all as one speaker.
             }
         }
 
