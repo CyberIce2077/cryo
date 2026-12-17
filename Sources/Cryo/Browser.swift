@@ -9,10 +9,13 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
     var canDelete: (Meeting) -> Bool = { _ in false }
     /// The meeting being recorded, if any.
     var recording: () -> String? = { nil }
+    /// The Live tab was picked for the meeting being recorded: its live transcript starts, if it isn't running yet.
+    var startLive: (String) -> Void = { _ in }
     private var window: NSWindow?
-    /// Transcript or Live, shown only for a meeting with a live transcript.
+    /// Under the title: Transcript or Live, for the meeting being recorded and any with a live transcript.
     private let tabs = NSSegmentedControl(labels: ["Transcript", "Live"], trackingMode: .selectOne, target: nil, action: nil)
-    private let tabBar = NSStackView()
+    private let heading = label("", size: 18)
+    private let header = NSStackView()
     private var tab: Int? // picked by hand for this meeting; nil: Live until there's a transcript
     private var file: URL? // what the text shows
     private var page: String? // which meeting and tab, so a redraw of the same one keeps its scroll position
@@ -94,17 +97,26 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         for b in [trash, play, pause, copy] { b.widthAnchor.constraint(equalToConstant: 90).isActive = true }
         time.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         NotificationCenter.default.addObserver(self, selector: #selector(showPlayer), name: Player.changed, object: nil)
-        let buttons = stack([trash, NSView(), find, reveal, time, play, pause, copy], vertical: false, spacing: 8)
+        // The spacer keeps the bar's height with every button hidden (while recording); else it took the text's place.
+        let spacer = NSView()
+        spacer.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let buttons = stack([trash, spacer, find, reveal, time, play, pause, copy], vertical: false, spacing: 8)
         buttons.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 12, right: 16)
         tabs.target = self
         tabs.action = #selector(pickTab)
         tabs.segmentStyle = .automatic
         for i in 0 ..< 2 { tabs.setWidth(96, forSegment: i) }
-        tabBar.orientation = .horizontal
-        tabBar.setViews([tabs], in: .center)
-        tabBar.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 2, right: 16)
+        heading.font = .systemFont(ofSize: 18, weight: .semibold)
+        heading.lineBreakMode = .byTruncatingTail
+        heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 10
+        header.setViews([heading, tabs], in: .top)
+        // Lined up with the text below (its inset plus the line padding).
+        header.edgeInsets = NSEdgeInsets(top: 18, left: 25, bottom: 0, right: 25)
         NotificationCenter.default.addObserver(self, selector: #selector(liveChanged), name: Meetings.liveChanged, object: nil)
-        let right = stack([tabBar, text, buttons], spacing: 0)
+        let right = stack([header, text, buttons], spacing: 0)
         stretch(right)
 
         // The divider drags between the sidebar's min and max; the transcript takes the rest, and the width is remembered.
@@ -206,34 +218,51 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
     }
 
     /// The right side: the selected transcript or its live one, read from disk each time since it may have changed.
+    /// Picking Live while it's being recorded starts the live transcript, from then on.
     private func update() {
         let picked = selected, one = picked.count == 1 ? picked[0] : nil
         let view = text.documentView as! NSTextView
-        let live = one?.live, onLive = live != nil && (tab == 1 || tab == nil && one?.transcript == nil)
+        let isRecording = one != nil && one?.name == recording()
+        let live = one?.live, hasTabs = isRecording || live != nil
+        let onLive = hasTabs && (tab == 1 || tab == nil && one?.transcript == nil && live != nil)
+        if onLive, isRecording, live == nil, let one { startLive(one.name) } // it posts liveChanged once it has written
         file = onLive ? live : one?.transcript
         let clip = text.contentView.bounds, atEnd = view.bounds.maxY - clip.maxY < 30
-        if let md = file {
-            view.textStorage?.setAttributedString(Browser.render((try? String(contentsOf: md, encoding: .utf8)) ?? "Couldn't read \(md.lastPathComponent)."))
+        let md = file.map { (try? String(contentsOf: $0, encoding: .utf8)) ?? "Couldn't read \($0.lastPathComponent)." }
+        if let md {
+            view.textStorage?.setAttributedString(Browser.render(md))
         } else {
-            let message = one.map(details) ?? (picked.isEmpty ? (shown.isEmpty ? "No meetings" : "No meeting selected") : "\(picked.count) meetings selected")
-            view.textStorage?.setAttributedString(NSAttributedString(string: message, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor]))
+            let message = one.map { m in
+                !isRecording ? details(m)
+                    : onLive ? "Starting the live transcript…"
+                    : "Recording. The transcript is made when you stop.\nSwitch to Live to follow it as it's said."
+            } ?? (picked.isEmpty ? (shown.isEmpty ? "No meetings" : "No meeting selected") : "\(picked.count) meetings selected")
+            let p = NSMutableParagraphStyle()
+            p.lineSpacing = 4
+            view.textStorage?.setAttributedString(NSAttributedString(string: message, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: p]))
         }
+        // The title sits above the tabs, so it's taken out of the text; same title on both tabs.
+        let title = md?.components(separatedBy: "\n").first { $0.hasPrefix("# ") }.map { String($0.dropFirst(2)) }
+        heading.stringValue = title ?? one.map { "Meeting " + Meetings.title($0.name) } ?? ""
+        header.isHidden = one == nil
+        tabs.isHidden = !hasTabs
+        header.edgeInsets.bottom = hasTabs ? 4 : 0
         // A new page starts at the top, or at the newest words while it's being recorded; a redraw stays put, or
         // follows the newest words if it was at the end.
         let key = one.map { $0.name + (onLive ? "\tlive" : "") }
         if key != page {
-            onLive && one?.name == recording() ? view.scrollToEndOfDocument(nil) : view.scrollToBeginningOfDocument(nil)
+            onLive && isRecording ? view.scrollToEndOfDocument(nil) : view.scrollToBeginningOfDocument(nil)
         } else if atEnd {
             view.scrollToEndOfDocument(nil)
         }
         page = key
-        tabBar.isHidden = live == nil
         tabs.selectedSegment = onLive ? 1 : 0
+        // While it's recorded: only Find and Copy, once there's text. Its files come at Stop.
         trash.isHidden = !picked.contains(where: canDelete)
         copy.isHidden = file == nil
         find.isHidden = file == nil
         showPlayer()
-        reveal.isHidden = (one?.transcript ?? one?.audio) == nil
+        reveal.isHidden = isRecording || (one?.transcript ?? one?.audio) == nil
     }
 
     func numberOfRows(in _: NSTableView) -> Int { shown.count }
@@ -296,7 +325,7 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         time.stringValue = [Int(p.elapsed), Int(p.duration.rounded())].map { Duration.seconds($0).formatted(.time(pattern: pattern)) }.joined(separator: " / ")
     }
 
-    /// Cryo's Markdown made readable: the title large, then one line group per turn, speaker and time in a
+    /// Cryo's Markdown made readable, without its title (shown above the tabs): one line group per turn, speaker and time in a
     /// column on the left and what they said beside it, wrapped lines lining up under the text.
     static func render(_ md: String) -> NSAttributedString {
         let out = NSMutableAttributedString()
@@ -309,10 +338,8 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
             let p = para ?? { let p = NSMutableParagraphStyle(); p.paragraphSpacing = after; return p }()
             out.append(NSAttributedString(string: String(s), attributes: [.font: font, .foregroundColor: color, .paragraphStyle: p]))
         }
-        for line in md.components(separatedBy: "\n") where !line.isEmpty {
-            if line.hasPrefix("# ") {
-                add(line.dropFirst(2) + "\n", .systemFont(ofSize: 18, weight: .semibold), after: 2)
-            } else if let t = Index.turn(line) {
+        for line in md.components(separatedBy: "\n") where !line.isEmpty && !line.hasPrefix("# ") { // the title is above
+            if let t = Index.turn(line) {
                 add(t.speaker, .systemFont(ofSize: 13, weight: .semibold), para: turn)
                 add("\t" + t.time, .monospacedDigitSystemFont(ofSize: 11, weight: .regular), .secondaryLabelColor, para: turn)
                 add("\t" + t.text + "\n", .systemFont(ofSize: 13), para: turn)

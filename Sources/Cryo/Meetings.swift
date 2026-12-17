@@ -19,7 +19,7 @@ struct Meeting {
     }
     /// When the audio or video is deleted; nil while it's kept.
     var audioDeleted: Date? { Meetings.deletion(of: self) }
-    /// Its live transcript (Settings → Live transcript), while it's recorded and after; nil if there was none.
+    /// Its live transcript (the Live tab, picked while it was recorded), while it's recorded and after; nil if there was none.
     var live: URL? {
         let url = Meetings.live(name)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
@@ -91,12 +91,6 @@ enum Meetings {
     static var systemAudio: Bool {
         get { UserDefaults.standard.object(forKey: "systemAudio") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "systemAudio") }
-    }
-
-    /// Transcribe while recording, shown in the Meetings window's Live tab (Settings, off by default).
-    static var liveTranscript: Bool {
-        get { UserDefaults.standard.bool(forKey: "liveTranscript") }
-        set { UserDefaults.standard.set(newValue, forKey: "liveTranscript") }
     }
 
     /// Days to keep recorded audio (Settings); 0 keeps it forever.

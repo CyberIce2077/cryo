@@ -10,7 +10,8 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     private let calls = CallWatch()
     private var automatic = false // started because a browser took the mic: only these stop on their own
     private let browser = Browser()
-    private var live: Live? // the current recording's live transcript (Settings → Live transcript)
+    private var live: Live? // the current recording's live transcript, once the Live tab was picked for it
+    private var recordsCall = false // the current recording has a system audio track
     /// The job being transcribed; the queue itself is in SQLite (Jobs).
     private var current: String?
     private var status: String?
@@ -40,6 +41,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         browser.onRetry = { [weak self] in self?.retry($0) }
         browser.canDelete = { [weak self] in self?.canDelete($0) ?? false }
         browser.recording = { [weak self] in self?.recording?.name }
+        browser.startLive = { [weak self] in self?.startLive($0) }
         calls.onStart = { [weak self] in self?.record($0) }
         calls.onStop = { [weak self] in
             guard let self, automatic else { return }
@@ -135,6 +137,7 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
                 let name = Meetings.newName()
                 // The popup says Recording at once; the mic may take seconds to open (a Bluetooth headset in a call).
                 recording = (name, Date())
+                recordsCall = Meetings.systemAudio
                 automatic = app != nil
                 if problem { status = nil; problem = false }
                 refresh()
@@ -152,11 +155,17 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
                         notify("recording-started", "Recording started", "\(app.name) is using the microphone", category: "recording")
                     }
                 }
-                // Its listener is queued after the start, so it gets the first samples.
-                if Meetings.liveTranscript { live = Live(name: name, systemAudio: Meetings.systemAudio) }
                 browser.reload()
             }
         }
+    }
+
+    /// From the Meetings window's Live tab: transcribes the recording from now on, timed from its start like the
+    /// full transcript. Its listener is queued after the recorder's start, so it works right after Record too.
+    private func startLive(_ name: String) {
+        guard let recording, recording.name == name, live == nil else { return }
+        let begin = ProcessInfo.processInfo.systemUptime - Date().timeIntervalSince(recording.1)
+        live = Live(name: name, systemAudio: recordsCall, begin: begin)
     }
 
     private func stop(byHand: Bool = true) {

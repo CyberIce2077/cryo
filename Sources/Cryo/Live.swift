@@ -1,21 +1,22 @@
 import FluidAudio
 import Foundation
 
-/// Live transcript of the recording in progress (Settings → Live transcript). Each track is cut into phrases at pauses
+/// Live transcript of the recording in progress, from when the Live tab was picked for it. Each track is cut into phrases at pauses
 /// and each phrase transcribed with the same Parakeet model as the full pass; call phrases go through a small diarizer
 /// that remembers voices across phrases, so the call splits into Speaker 1, 2… Saved as it grows to
-/// `Meetings.live(name)` for the Meetings window's Live tab. The saved transcript still comes from the full pass after
-/// Stop. The models load on start and are released when it's over.
+/// `Meetings.live(name)` for the Meetings window's Live tab and MCP, and kept after Stop next to the full transcript.
+/// The models load on start and are released when it's over.
 final class Live {
     let name: String
     private let mic: Feed
     private let call: Feed?
-    private let begin = ProcessInfo.processInfo.systemUptime
+    private let begin: Double // system uptime when the recording started: times match the full transcript's
     private let lock = NSLock()
     private var stopping = false, discarded = false
 
-    init(name: String, systemAudio: Bool) {
+    init(name: String, systemAudio: Bool, begin: Double) {
         self.name = name
+        self.begin = begin
         mic = Feed(begin: begin)
         call = systemAudio ? Feed(begin: begin) : nil
         Recorder.listen(mic: mic.add, call: call?.add ?? { _ in })

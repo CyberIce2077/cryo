@@ -81,19 +81,20 @@ enum MCP {
     static let tools: [JSON] = [
         [
             "name": "list_meetings",
-            "description": "List recorded meetings, newest first: name (pass it to get_transcript), start time, length and speaker count, and whether the transcript is ready.",
+            "description": "List recorded meetings, newest first: name (pass it to get_transcript), start time, length and speaker count, and whether the transcript is ready. live_transcript: the user also followed it live in Cryo, so get_transcript with live can read that, even while it's being recorded.",
             "inputSchema": ["type": "object", "properties": [
                 "limit": ["type": "integer", "description": "How many, default 20"],
             ]],
         ],
         [
             "name": "get_transcript",
-            "description": "Read one meeting's transcript as Markdown: one line per turn, \"**Speaker** [hh:mm:ss]: text\". Pass from/to to get only the turns that start in that range, e.g. a few minutes around a search_transcripts hit. Pass wait_seconds to wait for a transcript that isn't ready yet, e.g. right after import_file.",
+            "description": "Read one meeting's transcript as Markdown: one line per turn, \"**Speaker** [hh:mm:ss]: text\". Pass from/to to get only the turns that start in that range, e.g. a few minutes around a search_transcripts hit. Pass wait_seconds to wait for a transcript that isn't ready yet, e.g. right after import_file. Pass live to read the live transcript instead (when list_meetings shows live_transcript): written as the meeting was recorded, from when the user turned it on, a few seconds behind; during the recording it has what was said so far. The full transcript is more accurate, so prefer it once it's ready.",
             "inputSchema": ["type": "object", "properties": [
                 "name": ["type": "string", "description": "Meeting name from list_meetings or search_transcripts, e.g. \"2026-12-08 1430\""],
                 "from": ["type": "string", "description": "Start time, hh:mm:ss or mm:ss"],
                 "to": ["type": "string", "description": "End time, hh:mm:ss or mm:ss, inclusive"],
                 "wait_seconds": ["type": "integer", "description": "If the transcript isn't ready, wait up to this many seconds for it, at most 600. Default 0"],
+                "live": ["type": "boolean", "description": "Read the live transcript, not the full one. Default false"],
             ], "required": ["name"]],
         ],
         [
@@ -148,9 +149,25 @@ enum MCP {
     ]
 
     static func entry(_ m: Meeting) -> JSON {
-        var e: JSON = ["name": m.name, "start": iso.string(from: m.date), "details": m.details, "transcript_ready": m.transcript != nil]
+        var e: JSON = ["name": m.name, "start": iso.string(from: m.date), "details": m.details, "transcript_ready": m.transcript != nil, "live_transcript": m.live != nil]
         if let failure = m.failure { e["failed"] = failure }
         return e
+    }
+
+    /// A transcript, or with from/to only its turns that start in that range (after the title and details lines).
+    static func excerpt(_ text: String, _ args: JSON) throws -> String {
+        guard args["from"] != nil || args["to"] != nil else { return text }
+        func clock(_ key: String, _ none: Int) throws -> Int {
+            guard let value = args[key] else { return none }
+            guard let s = value as? String, let t = seconds(s) else { throw Failure("\(key) must be hh:mm:ss or mm:ss.") }
+            return t
+        }
+        let start = try clock("from", 0), end = try clock("to", .max)
+        guard start <= end else { throw Failure("from is after to.") }
+        let range = start...end
+        let lines = text.components(separatedBy: "\n")
+        let turns = lines.filter { Index.turn($0).flatMap { seconds($0.time) }.map(range.contains) ?? false }
+        return lines.prefix(3).joined(separator: "\n") + "\n\n" + (turns.isEmpty ? "No turns in that range." : turns.joined(separator: "\n\n")) + "\n"
     }
 
     static func call(_ name: String, _ args: JSON, folder: URL, pending: URL) throws -> String {
@@ -163,6 +180,11 @@ enum MCP {
             let wanted = args["name"] as? String ?? ""
             let wait = min(max(args["wait_seconds"] as? Int ?? 0, 0), 600), deadline = Date().addingTimeInterval(Double(wait))
             var found = meetings.first { $0.name == wanted }
+            if args["live"] as? Bool == true {
+                guard let m = found else { throw Failure("No meeting named \"\(wanted)\". Use list_meetings.") }
+                guard let md = m.live else { throw Failure("\(wanted) has no live transcript: it's only made when the user opens the Live tab in Cryo while recording.") }
+                return try excerpt(String(contentsOf: md, encoding: .utf8), args)
+            }
             // The app writes the .md in one go when it's done. No point waiting for a failed one, or with the app closed.
             while let m = found, m.transcript == nil, m.failure == nil, Date() < deadline, appRunning() {
                 Thread.sleep(forTimeInterval: 1)
@@ -174,21 +196,10 @@ enum MCP {
                     throw Failure("Cryo couldn't transcribe \(wanted): \(failure)\(failure.hasSuffix(".") ? "" : ".") It's tried again when the file is replaced or the user picks Try Again in Cryo (right-click the meeting).")
                 }
                 guard appRunning() else { throw Failure("\(wanted): \(meeting.details.lowercased()). " + notRunning) }
-                throw Failure("\(wanted): \(meeting.details.lowercased())" + (wait > 0 ? " after \(wait) s." : ". Pass wait_seconds to wait for it."))
+                let alt = meeting.live != nil ? " Its live transcript can be read now with live." : ""
+                throw Failure("\(wanted): \(meeting.details.lowercased())" + (wait > 0 ? " after \(wait) s." : ". Pass wait_seconds to wait for it.") + alt)
             }
-            let text = try String(contentsOf: md, encoding: .utf8)
-            guard args["from"] != nil || args["to"] != nil else { return text }
-            func clock(_ key: String, _ none: Int) throws -> Int {
-                guard let value = args[key] else { return none }
-                guard let s = value as? String, let t = seconds(s) else { throw Failure("\(key) must be hh:mm:ss or mm:ss.") }
-                return t
-            }
-            let start = try clock("from", 0), end = try clock("to", .max)
-            guard start <= end else { throw Failure("from is after to.") }
-            let range = start...end
-            let lines = text.components(separatedBy: "\n")
-            let turns = lines.filter { Index.turn($0).flatMap { seconds($0.time) }.map(range.contains) ?? false }
-            return lines.prefix(3).joined(separator: "\n") + "\n\n" + (turns.isEmpty ? "No turns in that range." : turns.joined(separator: "\n\n")) + "\n"
+            return try excerpt(String(contentsOf: md, encoding: .utf8), args)
         case "search_transcripts":
             let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty else { throw Failure("Give a query.") }

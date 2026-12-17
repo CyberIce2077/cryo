@@ -22,7 +22,7 @@ let md = Transcript.markdown(title: "Meeting", duration: 3725, turns: turns)
 assert(md.hasPrefix("# Meeting\n\n1 h 02 min · 3 speakers\n\n**Speaker 1** [00:00:00]: Hi all.\n\n**Me** [00:00:02]: Hello, Ann here."), md)
 assert(Transcript.markdown(title: "M", duration: 20, turns: []).contains("1 min · 0 speakers\n\nNo speech was detected."))
 let shown = Browser.render(md).string
-assert(shown.hasPrefix("Meeting\n1 h 02 min · 3 speakers\nSpeaker 1\t00:00:00\tHi all.\nMe\t00:00:02\tHello, Ann here.\n") && !shown.contains("**"), shown)
+assert(shown.hasPrefix("1 h 02 min · 3 speakers\nSpeaker 1\t00:00:00\tHi all.\nMe\t00:00:02\tHello, Ann here.\n") && !shown.contains("**"), shown)
 
 // Live transcript: call speakers named as in the full transcript; mic words wait until the call is past them, echo goes.
 var live = LiveText(call: true)
@@ -94,6 +94,10 @@ assert(listed.count == 5 && listed.contains { $0["name"] as? String == "2026-12-
 assert((try! JSONSerialization.jsonObject(with: Data(text(call("list_meetings", ["limit": 2])).utf8)) as! [JSON]).count == 2)
 assert(text(call("get_transcript", ["name": "2026-12-08 1430"])) == md)
 assert(call("get_transcript", ["name": "2026-12-08 1500"])["isError"] as? Bool == true)
+// No live transcript: listed as such, and asking for it says why.
+assert(listed.allSatisfy { $0["live_transcript"] as? Bool == false })
+let noLive = call("get_transcript", ["name": "2026-12-08 1430", "live": true])
+assert(noLive["isError"] as? Bool == true && text(noLive).contains("no live transcript"), text(noLive))
 assert(call("get_transcript", ["name": "../../.ssh/id_rsa"])["isError"] as? Bool == true)
 let tools = MCP.handle(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])!["result"] as! JSON
 assert((tools["tools"] as! [JSON]).count == 5)
