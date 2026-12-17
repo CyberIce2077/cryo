@@ -176,6 +176,8 @@ final class Settings: NSObject {
             ], footer: permissionsFooter) + group("Recording", [
                 featureRow("mic", "Record from", note("Your side of the meeting"), picker(micPicker, #selector(micChanged)), tint: .systemOrange),
                 featureRow("speaker.wave.2", "Record system audio", note("The others on the call, and anything else your Mac plays"), system, tint: .systemPurple),
+                featureRow("captions.bubble", "Live transcript", note("While recording, in the Meetings window, a few seconds behind"),
+                           toggle(Meetings.liveTranscript, #selector(toggleLive)), tint: .systemIndigo),
             ]) + group("Automatic recording", [
                 featureRow("record.circle", "Record calls automatically", note("Starts when a browser uses the microphone, stops when the call ends"),
                            toggle(AutoRecord.enabled, #selector(toggleAutoRecord)), tint: .systemRed),
@@ -374,6 +376,10 @@ final class Settings: NSObject {
     @objc private func toggleSystemAudio(_ sw: NSSwitch) {
         Meetings.systemAudio = sw.state == .on // takes effect from the next recording
         onChange()
+    }
+
+    @objc private func toggleLive(_ sw: NSSwitch) {
+        Meetings.liveTranscript = sw.state == .on // from the next recording
     }
 
     @objc private func toggleAutoRecord(_ sw: NSSwitch) {

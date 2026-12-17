@@ -103,81 +103,106 @@ enum Transcript {
     }
 }
 
-/// Live captions from two streaming models, mic (Me) and call (Them). Tokens arrive in batches, each track's in time
-/// order. A mic word is shown once the call has been heard past it, so echo of the call is dropped as in the transcript.
+/// The live transcript so far, from phrases of each track as they're transcribed (each track's in time order). Labelled
+/// like the full transcript: Me, and the call split into Speaker 1, 2… A mic word is shown once the call is
+/// transcribed past it, so echo of the call is dropped the same way.
 struct LiveText {
-    static let them = "Them"
     private(set) var me: [Word] = []
     private(set) var others: [Word] = []
-    private var unchecked: [Word] = [] // mic words not yet compared with the call
-    private var micTail: Word? // the last word of each track, which the next batch may continue
-    private var callTail: Word?
-    private var heard: Double // the call is decoded up to here
+    private(set) var segments: [Segment] = []
+    private var heard: Double // the call is transcribed up to here
 
     /// `call`: system audio is recorded too. Without it, mic words show at once.
     init(call: Bool) { heard = call ? 0 : .infinity }
 
-    /// `heardUntil`: how far the track is decoded, so a word ending well before it is complete, and on the call, no
-    /// echo of mic words before it can still turn up.
-    mutating func add(mic tokens: [Word], heardUntil: Double) {
-        unchecked += LiveText.join(tokens, &micTail, until: heardUntil)
-        settle()
-    }
+    mutating func add(mic words: [Word]) { me += words }
 
-    mutating func add(call tokens: [Word], heardUntil: Double) {
-        others += LiveText.join(tokens, &callTail, until: heardUntil)
+    /// `heardUntil`: the call is transcribed up to there, so no echo of mic words before it can still turn up.
+    mutating func add(call words: [Word], segments: [Segment], heardUntil: Double) {
+        others += words
+        self.segments += segments
         heard = max(heard, heardUntil)
-        settle()
     }
 
-    /// Both streams are done: the held-back words count too.
-    mutating func finish() {
-        unchecked += [micTail].compactMap { $0 }.filter { !$0.text.isEmpty }
-        others += [callTail].compactMap { $0 }.filter { !$0.text.isEmpty }
-        micTail = nil
-        callTail = nil
-        heard = .infinity
-        settle()
-    }
-
-    /// Labelled only once both sides have spoken; a talk heard through the mic is just text.
-    var turns: [Turn] {
-        let both = !me.isEmpty && !others.isEmpty
-        let mine = Transcript.group(me.map { ($0, both ? Transcript.me : "") }, pause: 3)
-        let theirs = Transcript.group(others.map { ($0, both ? LiveText.them : "") }, pause: 3)
-        return (mine + theirs).sorted { $0.start < $1.start }
-    }
+    /// Both tracks are done: the held-back mic words count too.
+    mutating func finish() { heard = .infinity }
 
     var isEmpty: Bool { me.isEmpty && others.isEmpty }
 
-    private mutating func settle() {
-        let ready = unchecked.prefix { $0.end + 1.5 <= heard }
-        guard let first = ready.first else { return }
-        unchecked.removeFirst(ready.count)
-        // Only call words near these can be their echo; the call's words are in time order.
-        let from = others.lastIndex { $0.start < first.start - 3 }.map { $0 + 1 } ?? 0
-        me += Transcript.withoutEcho(Array(ready), call: Array(others[from...]), window: 1.5)
+    var turns: [Turn] { Transcript.turns(me: Array(me.prefix(shownMine)), others: others, segments: segments) }
+
+    /// Mic words checked against the call (the call is transcribed well past them).
+    var shownMine: Int { me.firstIndex { $0.end + 1.5 > heard } ?? me.count }
+
+    /// Cryo's transcript Markdown, so the Meetings window shows it the same way; a status line (loading, a failure)
+    /// goes above the turns.
+    func markdown(title: String, duration: Double, status: String?) -> String {
+        let t = turns, speakers = Set(t.map(\.speaker)).count
+        var md = "# \(title)\n\nLive · \(Transcript.length(duration)) · \(speakers) speaker\(speakers == 1 ? "" : "s")\n\n"
+        if let status { md += status + "\n\n" } else if t.isEmpty { md += "Listening…\n\n" }
+        for turn in t { md += "**\(turn.speaker)** [\(Transcript.clock(turn.start))]: \(turn.text)\n\n" }
+        return md
+    }
+}
+
+/// One track (16 kHz) cut into phrases at pauses, so each can be transcribed on its own as soon as it ends. Silence is
+/// dropped. A pause is half a second of 0.1 s frames below the noise floor's level; long speech is cut at its quietest
+/// moment, so a phrase is at most `longest` seconds.
+struct Phrases {
+    static let rate = 16000.0
+    private static let frame = 1600, pause = 5, shortest = 10 // frames
+    private let longest: Int
+    /// Seconds into the session of the first sample still here: everything before it was handed out or was silence.
+    private(set) var start: Double
+    private var buffer: [Float] = []
+    private var levels: [Float] = [] // RMS of each whole frame in the buffer
+    private var floor: Float = 0.01 // the background level, adapting slowly upwards and at once downwards
+
+    init(start: Double = 0, longest: Double = 12) {
+        self.start = start
+        self.longest = Int(longest * 10)
     }
 
-    /// Model tokens into words: a token starting with a space or "▁" begins a word, any other continues the last one.
-    /// The last word is held back in `tail`, since the next batch may continue it, until the track is decoded past it.
-    static func join(_ tokens: [Word], _ tail: inout Word?, until: Double) -> [Word] {
-        var words: [Word] = []
-        for t in tokens {
-            let starts = t.text.hasPrefix(" ") || t.text.hasPrefix("▁")
-            let text = t.text.trimmingCharacters(in: CharacterSet(charactersIn: " ▁"))
-            guard !text.isEmpty || starts, !(text.hasPrefix("<") && text.hasSuffix(">")) else { continue } // <blank>, <pad>
-            if let w = tail, !starts {
-                tail = Word(text: w.text + text, start: w.start, end: t.end)
-            } else {
-                if let w = tail, !w.text.isEmpty { words.append(w) }
-                tail = Word(text: text, start: t.start, end: t.end)
+    private func quiet(_ level: Float) -> Bool { level < max(0.003, floor * 3) }
+
+    /// Each phrase that ended: when it starts (seconds into the session) and its samples.
+    mutating func add(_ samples: [Float]) -> [(start: Double, samples: [Float])] {
+        buffer += samples
+        var out: [(start: Double, samples: [Float])] = []
+        while (levels.count + 1) * Phrases.frame <= buffer.count {
+            let i = levels.count * Phrases.frame
+            let f = buffer[i ..< i + Phrases.frame]
+            let level = (f.reduce(0) { $0 + $1 * $1 } / Float(Phrases.frame)).squareRoot()
+            floor = level < floor ? level : floor + (level - floor) * 0.005
+            levels.append(level)
+            if levels.count >= Phrases.shortest, levels.allSatisfy(quiet) {
+                cut(levels.count - 2, &out, keep: false) // silence: gone, but for a lead-in
+            } else if levels.count >= Phrases.shortest, levels.suffix(Phrases.pause).allSatisfy(quiet) {
+                cut(levels.count, &out)
+            } else if levels.count >= longest {
+                let tail = levels.indices.suffix(longest / 2)
+                cut(tail.min { levels[$0] < levels[$1] }! + 1, &out) // after the quietest frame of the second half
             }
         }
-        if let w = tail, w.end + 0.5 < until { // a pause after it: the word is done
-            if !w.text.isEmpty { words.append(w) }
-            tail = nil
-        }
-        return words
+        return out
+    }
+
+    /// The track ended: what's left, if anyone spoke in it.
+    mutating func flush() -> [(start: Double, samples: [Float])] {
+        var out: [(start: Double, samples: [Float])] = []
+        let rest = buffer.count - levels.count * Phrases.frame
+        let loud = levels.contains { !quiet($0) } || (rest > 0 && buffer.suffix(rest).contains { abs($0) > max(0.003, floor * 3) * 2 })
+        levels = buffer.isEmpty ? [] : Array(repeating: 0, count: (buffer.count + Phrases.frame - 1) / Phrases.frame)
+        cut(levels.count, &out, keep: loud)
+        return out
+    }
+
+    /// Hands out (or drops) the first `frames` frames.
+    private mutating func cut(_ frames: Int, _ out: inout [(start: Double, samples: [Float])], keep: Bool = true) {
+        let n = min(frames * Phrases.frame, buffer.count)
+        if keep, n > 0 { out.append((start, Array(buffer[..<n]))) }
+        buffer.removeFirst(n)
+        levels.removeFirst(min(frames, levels.count))
+        start += Double(n) / Phrases.rate
     }
 }

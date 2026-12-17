@@ -1,128 +1,165 @@
-import AVFoundation
 import FluidAudio
+import Foundation
 
-/// Live captions for the recording in progress: a streaming model per track (the mic as Me, system audio as Them), fed
-/// by the recorder, about two seconds behind the speaker. Only for watching: the saved transcript still comes from the
-/// full pass after Stop, with speakers told apart. The models load on start and are released when it's over.
+/// Live transcript of the recording in progress (Settings → Live transcript). Each track is cut into phrases at pauses
+/// and each phrase transcribed with the same Parakeet model as the full pass; call phrases go through a small diarizer
+/// that remembers voices across phrases, so the call splits into Speaker 1, 2… Saved as it grows to
+/// `Meetings.live(name)` for the Meetings window's Live tab. The saved transcript still comes from the full pass after
+/// Stop. The models load on start and are released when it's over.
 final class Live {
-    /// The text so far, and a status line while the model loads or if it fails; on the main queue.
-    var onChange: (LiveText, String?) -> Void = { _, _ in }
+    let name: String
     private let mic: Feed
     private let call: Feed?
     private let begin = ProcessInfo.processInfo.systemUptime
     private let lock = NSLock()
-    private var stopping = false
+    private var stopping = false, discarded = false
 
-    init(systemAudio: Bool) {
+    init(name: String, systemAudio: Bool) {
+        self.name = name
         mic = Feed(begin: begin)
         call = systemAudio ? Feed(begin: begin) : nil
         Recorder.listen(mic: mic.add, call: call?.add ?? { _ in })
         Task.detached(priority: .userInitiated) { [self] in await run() }
     }
 
-    /// The recording stopped: the rest is decoded, then the models are released.
-    func stop() {
-        lock.lock()
-        stopping = true
-        lock.unlock()
+    /// The recording stopped: the last phrases are transcribed, then the models are released.
+    func stop() { locked { stopping = true } }
+
+    /// The recording was dropped (a misclick): so is its live transcript.
+    func discard() {
+        locked { stopping = true; discarded = true }
+        try? FileManager.default.removeItem(at: Meetings.live(name))
+        post()
     }
 
-    private var isStopping: Bool {
+    private func locked<T>(_ f: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
-        return stopping
+        return f()
     }
 
-    private func post(_ text: LiveText, _ status: String?) {
-        DispatchQueue.main.async { [self] in onChange(text, status) }
+    private func post() {
+        DispatchQueue.main.async { [name] in NotificationCenter.default.post(name: Meetings.liveChanged, object: name) }
+    }
+
+    private func save(_ text: LiveText, _ status: String? = nil) {
+        guard !locked({ discarded }) else { return }
+        let md = text.markdown(title: "Meeting " + Meetings.title(name), duration: ProcessInfo.processInfo.systemUptime - begin, status: status)
+        try? FileManager.default.createDirectory(at: Meetings.liveFolder, withIntermediateDirectories: true)
+        try? md.write(to: Meetings.live(name), atomically: true, encoding: .utf8)
+        post()
     }
 
     private func run() async {
         var text = LiveText(call: call != nil)
-        let feeds = [mic, call].compactMap { $0 }
+        var asr: AsrManager?
+        var diarizer: DiarizerManager?
         do {
-            post(text, "Loading the live speech model…")
-            // One after the other: the first downloads the model (first time only), the second finds it on disk.
-            for feed in feeds {
-                try await feed.asr.loadModels(progressHandler: { [self] p in
-                    if case .downloading(_, let files) = p.phase, files > 0 {
-                        post(LiveText(call: false), String(format: "Downloading the live speech model (first time only)… %.0f%%", p.fractionCompleted * 100))
-                    }
-                })
+            save(text, "Loading the speech model…")
+            // On disk already from the full pass; downloaded once if not.
+            let models = try await AsrModels.downloadAndLoad(version: .ultra)
+            let manager = AsrManager(config: .default)
+            try await manager.loadModels(models)
+            asr = manager
+            if call != nil {
+                save(text, "Loading the speaker model…")
+                let d = DiarizerManager()
+                d.initialize(models: try await DiarizerModels.download())
+                // Phrase to phrase, the default (0.84) took every voice for one: two voices measured 0.36–0.6 apart,
+                // the same voice under 0.15.
+                d.speakerManager.speakerThreshold = 0.3
+                d.speakerManager.embeddingThreshold = 0.2
+                diarizer = d
             }
-            post(text, nil)
-            var shown = 0
+            save(text)
             while true {
-                let last = isStopping // decode what's there, then stop
-                text.add(mic: try await mic.decode(final: last), heardUntil: mic.end - 2.1)
-                if let call {
-                    let words = try await call.decode(final: last)
-                    // Decoded up to about two seconds before the newest audio; if system audio stalls, the clock moves it on.
-                    text.add(call: words, heardUntil: max(call.end - 2.1, ProcessInfo.processInfo.systemUptime - begin - 6))
+                let last = locked { stopping }
+                var changed = false
+                for phrase in mic.phrases(final: last) {
+                    text.add(mic: try await words(phrase, manager))
+                    changed = true
                 }
-                if last { text.finish() }
-                let count = text.me.count + text.others.count
-                if count != shown || last { post(text, nil) }
-                shown = count
-                if last { break }
-                try await Task.sleep(for: .milliseconds(400))
+                if let call {
+                    var words: [Word] = [], segments: [Segment] = []
+                    for phrase in call.phrases(final: last) {
+                        words += try await self.words(phrase, manager)
+                        // Its voice compared with the ones heard so far; too short to tell, it goes to the nearest one.
+                        let r = try? diarizer?.performCompleteDiarization(phrase.samples, atTime: phrase.start)
+                        segments += (r?.segments ?? []).map {
+                            Segment(speaker: $0.speakerId, start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds))
+                        }
+                    }
+                    // Transcribed up to its unfinished phrase; if system audio stalls, the clock moves it on.
+                    let heard = max(call.heard, ProcessInfo.processInfo.systemUptime - begin - 15)
+                    let shown = text.shownMine
+                    text.add(call: words, segments: segments, heardUntil: heard)
+                    changed = changed || !words.isEmpty || text.shownMine != shown
+                }
+                if last {
+                    text.finish()
+                    text.isEmpty ? discardEmpty() : save(text)
+                    break
+                }
+                if changed { save(text) }
+                try await Task.sleep(for: .milliseconds(300))
             }
         } catch {
-            post(text, "Live transcript stopped: \(error.localizedDescription)")
+            save(text, "The live transcript stopped: \(error.localizedDescription)")
         }
         Recorder.listen(mic: { _ in }, call: { _ in }) // after a failure: no more samples piling up
-        for feed in feeds { await feed.asr.cleanup() }
+        await asr?.cleanup()
+        diarizer?.cleanup()
+    }
+
+    /// Nobody spoke: no Live tab.
+    private func discardEmpty() {
+        try? FileManager.default.removeItem(at: Meetings.live(name))
+        post()
+    }
+
+    /// A phrase's words, timed from the start of the session.
+    private func words(_ phrase: (start: Double, samples: [Float]), _ asr: AsrManager) async throws -> [Word] {
+        var samples = phrase.samples
+        if samples.count < 16000 { samples += [Float](repeating: 0, count: 16000 - samples.count) } // the model's minimum
+        var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
+        let result = try await asr.transcribe(samples, decoderState: &state)
+        return buildWordTimings(from: result.tokenTimings ?? []).map {
+            Word(text: $0.word, start: $0.startTime + phrase.start, end: $0.endTime + phrase.start)
+        }
     }
 }
 
-/// One track's samples on their way to its model.
+/// One track's samples, from the audio thread to its phrase cutter.
 private final class Feed {
-    let asr = StreamingUnifiedAsrManager()
     private let begin: Double
     private let lock = NSLock()
     private var samples: [Float] = []
+    private var cutter: Phrases?
     private var first: Double? // seconds into the session of this track's first sample
-    private var fed = 0 // samples handed to the model; only the decoding loop touches it
-    private let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
 
     init(begin: Double) { self.begin = begin }
 
     /// From the audio thread.
     func add(_ s: [Float]) {
         lock.lock()
-        if first == nil { first = ProcessInfo.processInfo.systemUptime - begin - Double(s.count) / 16000 }
+        if first == nil { first = ProcessInfo.processInfo.systemUptime - begin - Double(s.count) / Phrases.rate }
         samples += s
         lock.unlock()
     }
 
-    private func take() -> [Float] {
+    /// The phrases that ended since last time; all of it at the end.
+    func phrases(final: Bool) -> [(start: Double, samples: [Float])] {
         lock.lock()
-        defer { lock.unlock() }
-        let new = samples
+        let new = samples, first = first
         samples = []
-        return new
+        lock.unlock()
+        guard let first else { return [] }
+        if cutter == nil { cutter = Phrases(start: first) }
+        var out = cutter!.add(new)
+        if final { out += cutter!.flush() }
+        return out
     }
 
-    private var offset: Double {
-        lock.lock()
-        defer { lock.unlock() }
-        return first ?? 0
-    }
-
-    /// Seconds into the session of the newest audio given to the model.
-    var end: Double { offset + Double(fed) / 16000 }
-
-    /// Hands the new samples to the model and returns the tokens it decoded, timed from the start of the session.
-    func decode(final: Bool) async throws -> [Word] {
-        let new = take()
-        if !new.isEmpty, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(new.count)) {
-            buffer.frameLength = AVAudioFrameCount(new.count)
-            buffer.floatChannelData![0].update(from: new, count: new.count)
-            try await asr.appendAudio(buffer)
-            fed += new.count
-        }
-        if final { _ = try await asr.finish() } else { try await asr.processBufferedAudio() }
-        let offset = offset
-        return await asr.consumeTokenTimings().map { Word(text: $0.token, start: $0.startTime + offset, end: $0.endTime + offset) }
-    }
+    /// Seconds into the session up to which every phrase was handed out.
+    var heard: Double { cutter?.start ?? 0 }
 }

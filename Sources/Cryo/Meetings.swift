@@ -19,6 +19,11 @@ struct Meeting {
     }
     /// When the audio or video is deleted; nil while it's kept.
     var audioDeleted: Date? { Meetings.deletion(of: self) }
+    /// Its live transcript (Settings → Live transcript), while it's recorded and after; nil if there was none.
+    var live: URL? {
+        let url = Meetings.live(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
 }
 
 enum Meetings {
@@ -41,6 +46,11 @@ enum Meetings {
     }
     static let pending = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Cryo/Recordings")
+    /// Live transcripts, `<name>.md`: kept out of the meetings folder, so agents and search only see the full ones.
+    static let liveFolder = pending.deletingLastPathComponent().appendingPathComponent("Live")
+    static func live(_ name: String) -> URL { liveFolder.appendingPathComponent(name + ".md") }
+    /// Posted on the main queue, with the meeting's name, whenever its live transcript changed on disk.
+    static let liveChanged = Notification.Name("cryo.live.changed")
     static let media: Set<String> = ["m4a", "mp3", "wav", "aif", "aiff", "caf", "aac", "flac", "mp4", "mov", "m4v"]
 
     /// To the Trash, no question asked (the Trash is the undo): its audio first, since audio without a transcript would
@@ -48,7 +58,7 @@ enum Meetings {
     /// being transcribed: the caller doesn't offer it.
     static func trash(_ m: Meeting, pending: URL = pending) throws {
         let raw = pending.appendingPathComponent(m.name)
-        for url in [m.audio, m.transcript].compactMap({ $0 }) + (m.waiting ? [raw] : []) {
+        for url in [m.audio, m.transcript, m.live].compactMap({ $0 }) + (m.waiting ? [raw] : []) {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
         }
         Jobs.remove(m.name, pending: pending)
@@ -81,6 +91,12 @@ enum Meetings {
     static var systemAudio: Bool {
         get { UserDefaults.standard.object(forKey: "systemAudio") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "systemAudio") }
+    }
+
+    /// Transcribe while recording, shown in the Meetings window's Live tab (Settings, off by default).
+    static var liveTranscript: Bool {
+        get { UserDefaults.standard.bool(forKey: "liveTranscript") }
+        set { UserDefaults.standard.set(newValue, forKey: "liveTranscript") }
     }
 
     /// Days to keep recorded audio (Settings); 0 keeps it forever.
@@ -212,6 +228,7 @@ enum Meetings {
             guard !m.waiting, let md = m.transcript, m.date < cutoff,
                   m.audio.map({ (try? FileManager.default.removeItem(at: $0)) != nil }) ?? true,
                   (try? FileManager.default.removeItem(at: md)) != nil else { return [] }
+            if let live = m.live { try? FileManager.default.removeItem(at: live) }
             return [m.audio, md].compactMap { $0?.lastPathComponent }
         }
     }

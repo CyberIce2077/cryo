@@ -7,7 +7,15 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
     var onDelete: (Meeting) -> Void = { _ in }
     var onRetry: (Meeting) -> Void = { _ in }
     var canDelete: (Meeting) -> Bool = { _ in false }
+    /// The meeting being recorded, if any.
+    var recording: () -> String? = { nil }
     private var window: NSWindow?
+    /// Transcript or Live, shown only for a meeting with a live transcript.
+    private let tabs = NSSegmentedControl(labels: ["Transcript", "Live"], trackingMode: .selectOne, target: nil, action: nil)
+    private let tabBar = NSStackView()
+    private var tab: Int? // picked by hand for this meeting; nil: Live until there's a transcript
+    private var file: URL? // what the text shows
+    private var page: String? // which meeting and tab, so a redraw of the same one keeps its scroll position
     private let table = List()
     private let search = NSSearchField()
     private let period = NSPopUpButton()
@@ -88,7 +96,15 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         NotificationCenter.default.addObserver(self, selector: #selector(showPlayer), name: Player.changed, object: nil)
         let buttons = stack([trash, NSView(), find, reveal, time, play, pause, copy], vertical: false, spacing: 8)
         buttons.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 12, right: 16)
-        let right = stack([text, buttons], spacing: 0)
+        tabs.target = self
+        tabs.action = #selector(pickTab)
+        tabs.segmentStyle = .automatic
+        for i in 0 ..< 2 { tabs.setWidth(96, forSegment: i) }
+        tabBar.orientation = .horizontal
+        tabBar.setViews([tabs], in: .center)
+        tabBar.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 2, right: 16)
+        NotificationCenter.default.addObserver(self, selector: #selector(liveChanged), name: Meetings.liveChanged, object: nil)
+        let right = stack([tabBar, text, buttons], spacing: 0)
         stretch(right)
 
         // The divider drags between the sidebar's min and max; the transcript takes the rest, and the width is remembered.
@@ -118,7 +134,7 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
 
     /// ⌘F, ⌘G, ⇧⌘G and the magnifying glass. Starts with what's in the sidebar's search field, if anything.
     @objc func performFindPanelAction(_ sender: Any?) {
-        guard selected.count == 1, selected[0].transcript != nil, let window else { return }
+        guard selected.count == 1, file != nil, let window else { return }
         let view = text.documentView as! NSTextView
         let query = search.stringValue.trimmingCharacters(in: .whitespaces)
         if (sender as? NSValidatedUserInterfaceItem)?.tag == NSTextFinder.Action.showFindInterface.rawValue, !query.isEmpty {
@@ -175,20 +191,47 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         update()
     }
 
-    /// The right side: the selected transcript, read from disk each time since it may have been redone.
+    private func details(_ m: Meeting) -> String { m.name == recording() ? "Recording" : m.details }
+
+    @objc private func pickTab() {
+        tab = tabs.selectedSegment
+        update()
+    }
+
+    /// A live transcript grew: redrawn if it's on screen, and a new recording joins the list.
+    @objc private func liveChanged(_ n: Notification) {
+        guard let window, window.isVisible, let name = n.object as? String else { return }
+        if !all.contains(where: { $0.name == name }) { return reload() }
+        if selected.count == 1, selected[0].name == name { update() }
+    }
+
+    /// The right side: the selected transcript or its live one, read from disk each time since it may have changed.
     private func update() {
         let picked = selected, one = picked.count == 1 ? picked[0] : nil
         let view = text.documentView as! NSTextView
-        if let md = one?.transcript {
+        let live = one?.live, onLive = live != nil && (tab == 1 || tab == nil && one?.transcript == nil)
+        file = onLive ? live : one?.transcript
+        let clip = text.contentView.bounds, atEnd = view.bounds.maxY - clip.maxY < 30
+        if let md = file {
             view.textStorage?.setAttributedString(Browser.render((try? String(contentsOf: md, encoding: .utf8)) ?? "Couldn't read \(md.lastPathComponent)."))
         } else {
-            let message = one?.details ?? (picked.isEmpty ? (shown.isEmpty ? "No meetings" : "No meeting selected") : "\(picked.count) meetings selected")
+            let message = one.map(details) ?? (picked.isEmpty ? (shown.isEmpty ? "No meetings" : "No meeting selected") : "\(picked.count) meetings selected")
             view.textStorage?.setAttributedString(NSAttributedString(string: message, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor]))
         }
-        view.scrollToBeginningOfDocument(nil)
+        // A new page starts at the top, or at the newest words while it's being recorded; a redraw stays put, or
+        // follows the newest words if it was at the end.
+        let key = one.map { $0.name + (onLive ? "\tlive" : "") }
+        if key != page {
+            onLive && one?.name == recording() ? view.scrollToEndOfDocument(nil) : view.scrollToBeginningOfDocument(nil)
+        } else if atEnd {
+            view.scrollToEndOfDocument(nil)
+        }
+        page = key
+        tabBar.isHidden = live == nil
+        tabs.selectedSegment = onLive ? 1 : 0
         trash.isHidden = !picked.contains(where: canDelete)
-        copy.isHidden = one?.transcript == nil
-        find.isHidden = one?.transcript == nil
+        copy.isHidden = file == nil
+        find.isHidden = file == nil
         showPlayer()
         reveal.isHidden = (one?.transcript ?? one?.audio) == nil
     }
@@ -199,7 +242,7 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         let cell = t.makeView(withIdentifier: Row.id, owner: nil) as? Row ?? Row()
         let m = shown[row]
         cell.textField?.stringValue = Meetings.title(m.name)
-        cell.detail.stringValue = m.details + (m.audioDeleted.map { " · audio deleted in " + Meetings.left($0.timeIntervalSinceNow) } ?? "")
+        cell.detail.stringValue = details(m) + (m.audioDeleted.map { " · audio deleted in " + Meetings.left($0.timeIntervalSinceNow) } ?? "")
         return cell
     }
 
@@ -208,6 +251,7 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         if let playing = Player.shared.playing, !selected.contains(where: { $0.audio?.standardizedFileURL == playing.standardizedFileURL }) {
             Player.shared.stop()
         }
+        tab = nil
         update()
     }
 
@@ -227,7 +271,7 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
     }
 
     @objc private func copyTranscript() {
-        guard let md = selected.first?.transcript, let text = try? String(contentsOf: md, encoding: .utf8) else { return }
+        guard let md = file, let text = try? String(contentsOf: md, encoding: .utf8) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }

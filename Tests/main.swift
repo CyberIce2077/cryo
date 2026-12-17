@@ -24,22 +24,36 @@ assert(Transcript.markdown(title: "M", duration: 20, turns: []).contains("1 min 
 let shown = Browser.render(md).string
 assert(shown.hasPrefix("Meeting\n1 h 02 min · 3 speakers\nSpeaker 1\t00:00:00\tHi all.\nMe\t00:00:02\tHello, Ann here.\n") && !shown.contains("**"), shown)
 
-// Live captions: tokens join into words across batches, mic words wait until the call is heard past them, echo goes.
-func tok(_ text: String, _ start: Double) -> Word { Word(text: text, start: start, end: start + 0.2) }
+// Live transcript: call speakers named as in the full transcript; mic words wait until the call is past them, echo goes.
 var live = LiveText(call: true)
-live.add(mic: [tok("▁Hel", 0), tok("lo", 0.2), tok("<blank>", 0.3), tok("▁there", 0.5)], heardUntil: 0.6)
-live.add(call: [tok("▁Good", 1.0)], heardUntil: 1)
-assert(live.me.isEmpty && live.others.isEmpty) // the call isn't heard far enough yet; "Good" may go on
-live.add(mic: [tok("▁good", 1.05), tok("▁Bob.", 3)], heardUntil: 3.3)
-live.add(call: [tok("▁morning.", 1.4)], heardUntil: 6)
-assert(live.me.map(\.text) == ["Hello", "there"] && live.others.map(\.text) == ["Good", "morning."], "\(live.me.map(\.text))") // "good" was echo; "Bob." may go on
+live.add(mic: [w("Hello", 0), w("there.", 0.5), w("good", 1.05)])
+assert(live.turns.isEmpty) // the call isn't transcribed that far yet
+live.add(call: [w("Good", 1), w("morning.", 1.4)], segments: [Segment(speaker: "4", start: 0.9, end: 2)], heardUntil: 2.5)
+assert(live.turns.map(\.text) == ["Hello there.", "Good morning."] && live.turns.map(\.speaker) == ["Me", "Speaker 1"], "\(live.turns.map(\.text))")
+live.add(mic: [w("Bob.", 3)])
+live.add(call: [w("Hi.", 6)], segments: [Segment(speaker: "7", start: 5.9, end: 6.5)], heardUntil: 7)
 live.finish()
-assert(live.turns.map(\.speaker) == ["Me", "Them"] && live.turns.map(\.text) == ["Hello there Bob.", "Good morning."], "\(live.turns.map(\.text))")
-var talk = LiveText(call: false) // mic only: shown at once, no labels
-talk.add(mic: [tok("▁Welcome", 0), tok("▁all.", 0.4)], heardUntil: 0.8)
-assert(talk.turns.map(\.speaker) == [""] && talk.turns.map(\.text) == ["Welcome"]) // "all." may go on
-talk.add(mic: [], heardUntil: 1.5)
-assert(talk.turns.map(\.text) == ["Welcome all."]) // decoded past it: done
+assert(live.turns.map(\.speaker) == ["Me", "Speaker 1", "Me", "Speaker 2"], "\(live.turns.map(\.speaker))") // "good" was echo
+let liveMd = live.markdown(title: "Meeting", duration: 30, status: nil)
+assert(liveMd.hasPrefix("# Meeting\n\nLive · 1 min · 3 speakers\n\n**Me** [00:00:00]: Hello there.") && Browser.render(liveMd).string.contains("Speaker 2\t00:00:06\tHi."), liveMd)
+assert(LiveText(call: false).markdown(title: "M", duration: 5, status: nil).contains("Listening…"))
+
+// Phrases: cut at a half-second pause, silence dropped, long speech cut at its quietest moment.
+// Speech-like: syllables three times a second (a steady tone is background noise, like a fan).
+func tone(_ seconds: Double, _ amplitude: Float = 0.1) -> [Float] {
+    (0 ..< Int(seconds * 16000)).map { amplitude * sin(Float($0) * 0.2) * (0.5 - 0.5 * cos(Float($0) * 2 * .pi * 3 / 16000)) }
+}
+var cutter = Phrases()
+assert(cutter.add(tone(3, 0)).isEmpty && cutter.start > 2) // silence, but for under a second of lead-in
+var said = cutter.add(tone(2) + tone(0.6, 0))
+assert(said.count == 1 && said[0].start > 2 && said[0].start <= 3 && said[0].samples.count >= 32000, "\(said.map(\.start))")
+said = cutter.add(tone(8) + tone(0.15, 0.001) + tone(8))
+assert(said.count == 1 && abs(Double(said[0].samples.count) / 16000 - 8.4) < 0.25, "\(said.map { $0.samples.count })") // at the dip
+said = cutter.flush()
+assert(said.count == 1 && cutter.flush().isEmpty)
+var hush = Phrases(start: 10)
+_ = hush.add(tone(0.5, 0))
+assert(hush.flush().isEmpty && hush.start == 10.5)
 
 // The folder: listing, names, and the one-week audio limit.
 let root = FileManager.default.temporaryDirectory.appendingPathComponent("cryo-check-\(UUID().uuidString)")
