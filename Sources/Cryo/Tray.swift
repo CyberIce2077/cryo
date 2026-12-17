@@ -48,12 +48,15 @@ private final class ListScroll: NSScrollView {
     }
 }
 
-/// With no action the row is locked: no hover, no click (a meeting still being transcribed).
+/// With no action the row is locked: no hover, no click (a meeting still being transcribed). Right-click shows `menu`,
+/// built when it's asked for.
 private final class Row: NSView {
     private let action: (() -> Void)?
+    private let makeMenu: () -> NSMenu
 
-    init(_ content: NSView, action: (() -> Void)?) {
+    init(_ content: NSView, action: (() -> Void)?, menu: @escaping () -> NSMenu) {
         self.action = action
+        makeMenu = menu
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 6
@@ -75,6 +78,7 @@ private final class Row: NSView {
     override func mouseEntered(with _: NSEvent) { layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor }
     override func mouseExited(with _: NSEvent) { layer?.backgroundColor = nil }
     override func mouseUp(with e: NSEvent) { if bounds.contains(convert(e.locationInWindow, from: nil)) { action?() } }
+    override func menu(for _: NSEvent) -> NSMenu? { makeMenu() }
 }
 
 /// The menu bar popover, built like Floe's: a plain panel that only closes on an outside click, Esc or the icon.
@@ -84,6 +88,10 @@ final class Tray: NSObject {
     var onSettings: () -> Void = {}
     /// Open the meetings window, on this transcript if one is given.
     var onOpen: (URL?) -> Void = { _ in }
+    var onDelete: (Meeting) -> Void = { _ in }
+    var onRetry: (Meeting) -> Void = { _ in }
+    /// Not the one being recorded or transcribed.
+    var canDelete: (Meeting) -> Bool = { _ in false }
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let glint = Glint()
@@ -307,6 +315,10 @@ final class Tray: NSObject {
             guard let self else { return }
             close()
             onOpen(m.transcript)
+        }, menu: { [weak self] in
+            guard let self else { return NSMenu() }
+            return meetingMenu([m], retry: { [weak self] in self?.onRetry($0) },
+                               delete: canDelete(m) ? { [weak self] in self?.onDelete(m) } : nil)
         })
     }
 

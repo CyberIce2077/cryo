@@ -118,13 +118,15 @@ let quiet = try! JSONSerialization.jsonObject(with: Data(text(put(["path": wav, 
 assert(quiet["name"] as? String == "Private call" && Meetings.deletesAudio(inbox.appendingPathComponent("Private call.wav")))
 
 // The app couldn't transcribe it: list_meetings says so, and get_transcript answers at once instead of waiting.
-Meetings.setFailure("Private call.wav has no audio.", of: "Private call", pending: pending)
+Jobs.add("Private call", source: inbox.appendingPathComponent("Private call.wav"), pending: pending)
+assert(Jobs.take(pending: pending)?.name == "Private call" && Jobs.running(pending: pending) == "Private call")
+Jobs.finish("Private call", error: "Private call.wav has no audio.", pending: pending)
 let failedCall = Meetings.all(in: inbox, pending: pending).first { $0.name == "Private call" }!
 assert(failedCall.failure == "Private call.wav has no audio." && failedCall.details == "Couldn't transcribe: Private call.wav has no audio.")
 let listedFailure = (try! JSONSerialization.jsonObject(with: Data(text(MCP.handle(["jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": ["name": "list_meetings", "arguments": [:]]], folder: inbox, pending: pending)!["result"] as! JSON).utf8)) as! [JSON])
 assert(listedFailure.first { $0["name"] as? String == "Private call" }?["failed"] as? String == "Private call.wav has no audio.")
 let failStart = Date(), failed = read(["name": "Private call", "wait_seconds": 30])
-assert(failed["isError"] as? Bool == true && text(failed).contains("has no audio. It tries again") && Date().timeIntervalSince(failStart) < 2, text(failed))
+assert(failed["isError"] as? Bool == true && text(failed).contains("has no audio. It's tried again") && Date().timeIntervalSince(failStart) < 2, text(failed))
 assert(text(put(["path": wav, "name": "Private call", "replace": true])).contains("Not transcribed")) // replaced: the old reason goes
 assert(Meetings.all(in: inbox, pending: pending).first { $0.name == "Private call" }?.failure == nil)
 
@@ -144,18 +146,49 @@ assert(Meetings.isRecording("2026-12-08 1430") && Meetings.isRecording("2026-12-
 assert(Meetings.files(of: "RE12", in: inbox).map(\.lastPathComponent) == ["RE12.wav", "RE12.md"]) // media first
 assert(text(drop("Nope")).contains("No meeting named"))
 assert(text(drop("2026-12-08 1500")).contains("own recordings")) // a recording (still waiting, too)
-Meetings.setTranscribing("RE12", pending: pending)
+Jobs.add("RE12", source: inbox.appendingPathComponent("RE12.wav"), pending: pending)
+assert(Jobs.take(pending: pending)?.name == "RE12")
 assert(drop("RE12")["isError"] as? Bool == true && Meetings.files(of: "RE12", in: inbox).count == 2)
 assert(put(["path": wav, "name": "RE12", "replace": true])["isError"] as? Bool == true) // nor replaced
-Meetings.setTranscribing(nil, pending: pending)
+Jobs.finish("RE12", error: nil, pending: pending)
+assert(Jobs.running(pending: pending) == nil && Jobs.failures(pending: pending).isEmpty)
 try! FileManager.default.createDirectory(at: pending.appendingPathComponent("Call in progress"), withIntermediateDirectories: true)
 FileManager.default.createFile(atPath: inbox.appendingPathComponent("Call in progress.mp3").path, contents: Data())
 assert(text(drop("Call in progress")).contains("being transcribed"))
-Meetings.setFailure("x", of: "RE12", pending: pending)
+Jobs.add("RE12", source: inbox.appendingPathComponent("RE12.wav"), pending: pending)
+_ = Jobs.take(pending: pending)
+Jobs.finish("RE12", error: "x", pending: pending)
 assert(text(drop("RE12")) == "Deleted RE12 for good: RE12.wav, RE12.md." && Meetings.files(of: "RE12", in: inbox).isEmpty)
-assert(!FileManager.default.fileExists(atPath: Meetings.failures(pending).appendingPathComponent("RE12").path))
+assert(Jobs.failures(pending: pending)["RE12"] == nil)
 assert(drop("RE12")["isError"] as? Bool == true) // gone
 assert(FileManager.default.fileExists(atPath: wav)) // the file it came from stays
+
+// The transcription queue (jobs.sqlite): oldest first, one row per meeting, gone files dropped, survives a restart.
+let jobs = root.appendingPathComponent("Jobs/Recordings")
+for n in ["A", "B", "C"] { try! FileManager.default.createDirectory(at: jobs.appendingPathComponent(n), withIntermediateDirectories: true) }
+for n in ["A", "B", "A", "C"] { Jobs.add(n, pending: jobs) }
+assert(Jobs.queued(pending: jobs) == ["A", "B", "C"])
+try! FileManager.default.removeItem(at: jobs.appendingPathComponent("B")) // deleted while it waited
+assert(Jobs.take(pending: jobs)?.name == "A" && Jobs.take(pending: jobs)?.name == "C" && Jobs.take(pending: jobs) == nil)
+Jobs.add("A", pending: jobs) // running: not queued twice
+assert(Jobs.queued(pending: jobs).isEmpty)
+Jobs.finish("A", error: "broken", pending: jobs) // C is left running, as if Cryo crashed
+assert(Jobs.failures(pending: jobs)["A"]?.reason == "broken" && Meetings.all(in: root, pending: jobs).first { $0.name == "A" }?.failure == "broken")
+Jobs.add("A", again: false, pending: jobs) // launch: failed stays failed
+assert(Jobs.queued(pending: jobs).isEmpty)
+Jobs.recover(pending: jobs) // the next launch: both again, while they have tries left
+assert(Set(Jobs.queued(pending: jobs)) == ["A", "C"] && Jobs.failures(pending: jobs).isEmpty)
+assert(Jobs.tries == 3)
+for _ in 1...2 { // two more crashes mid-job: three tries in all, then it stops there
+    _ = Jobs.take(pending: jobs)
+    _ = Jobs.take(pending: jobs)
+    Jobs.recover(pending: jobs)
+}
+assert(Jobs.failures(pending: jobs)["C"]?.reason == "Cryo quit while transcribing it." && Jobs.queued(pending: jobs).isEmpty)
+Jobs.add("C", pending: jobs) // Try Again: fresh tries
+assert(Jobs.queued(pending: jobs) == ["C"])
+Jobs.remove("C", pending: jobs) // deleted from the menu
+assert(Jobs.queued(pending: jobs).isEmpty)
 
 // Transcripts past the limit go with their audio; recent ones and recordings still waiting stay.
 for f in ["2025-06-01 1000.md", "2025-06-01 1000.m4a", "2025-06-02 1000.md", "2026-12-01 1000.md", "2026-12-01 1000.m4a"] {

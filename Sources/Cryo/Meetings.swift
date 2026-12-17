@@ -43,20 +43,15 @@ enum Meetings {
         .appendingPathComponent("Cryo/Recordings")
     static let media: Set<String> = ["m4a", "mp3", "wav", "aif", "aiff", "caf", "aac", "flac", "mp4", "mov", "m4v"]
 
-    // What the app tells `cryo mcp`, next to the raw recordings: the meeting it's transcribing right now, and why a
-    // meeting couldn't be transcribed (one file per meeting holding the reason, gone once it's tried again).
-    static func busyFile(_ pending: URL = pending) -> URL { pending.deletingLastPathComponent().appendingPathComponent("transcribing") }
-    static func failures(_ pending: URL = pending) -> URL { pending.deletingLastPathComponent().appendingPathComponent("Failed") }
-    static func transcribing(pending: URL = pending) -> String? { try? String(contentsOf: busyFile(pending), encoding: .utf8) }
-    static func setTranscribing(_ name: String?, pending: URL = pending) {
-        guard let name else { try? FileManager.default.removeItem(at: busyFile(pending)); return }
-        try? name.write(to: busyFile(pending), atomically: true, encoding: .utf8)
-    }
-    static func setFailure(_ reason: String?, of name: String, pending: URL = pending) {
-        let file = failures(pending).appendingPathComponent(name)
-        guard let reason else { try? FileManager.default.removeItem(at: file); return }
-        try? FileManager.default.createDirectory(at: failures(pending), withIntermediateDirectories: true)
-        try? reason.write(to: file, atomically: true, encoding: .utf8)
+    /// To the Trash, no question asked (the Trash is the undo): its audio first, since audio without a transcript would
+    /// be transcribed again, then the transcript and any raw tracks still waiting. Out of the queue too. Never the one
+    /// being transcribed: the caller doesn't offer it.
+    static func trash(_ m: Meeting, pending: URL = pending) throws {
+        let raw = pending.appendingPathComponent(m.name)
+        for url in [m.audio, m.transcript].compactMap({ $0 }) + (m.waiting ? [raw] : []) {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        }
+        Jobs.remove(m.name, pending: pending)
     }
 
     /// A Cryo recording's own name, "2026-12-08 1430" or "2026-12-08 1430 (2)". Anything else came from a file.
@@ -137,8 +132,7 @@ enum Meetings {
         let fm = FileManager.default
         let files = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }
         let waiting = Set(((try? fm.contentsOfDirectory(atPath: pending.path)) ?? []).filter { !$0.hasPrefix(".") })
-        let failed = failures(pending)
-        let failedNames = ((try? fm.contentsOfDirectory(atPath: failed.path)) ?? []).filter { !$0.hasPrefix(".") }
+        let failed = Jobs.failures(pending: pending)
         var md: [String: URL] = [:], audio: [String: URL] = [:]
         for f in files {
             let stem = (f as NSString).deletingPathExtension, ext = (f as NSString).pathExtension.lowercased()
@@ -154,7 +148,7 @@ enum Meetings {
             let arrived = [md[name], audio[name]].compactMap { $0.flatMap(added) }.min() ?? added(pending.appendingPathComponent(name))
             return Meeting(name: name, date: date(of: name) ?? arrived ?? .distantPast,
                            transcript: md[name], audio: audio[name], waiting: waiting.contains(name), arrived: arrived,
-                           failure: failedNames.contains(name) ? (try? String(contentsOf: failed.appendingPathComponent(name), encoding: .utf8)) : nil)
+                           failure: failed[name]?.reason)
         }.sorted { ($0.arrived ?? $0.date, $0.name) > ($1.arrived ?? $1.date, $1.name) }
     }
 

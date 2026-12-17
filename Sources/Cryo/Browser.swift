@@ -2,8 +2,11 @@ import AppKit
 
 /// Cryo's meetings window: a filterable list on the left, the selected transcript on the right.
 /// Copy puts the Markdown on the clipboard, ready to paste into an agent.
-final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
-    var onChange: () -> Void = {}
+final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate, NSMenuDelegate {
+    /// Moves one meeting to the Trash (the app knows what's being recorded or transcribed).
+    var onDelete: (Meeting) -> Void = { _ in }
+    var onRetry: (Meeting) -> Void = { _ in }
+    var canDelete: (Meeting) -> Bool = { _ in false }
     private var window: NSWindow?
     private let table = List()
     private let search = NSSearchField()
@@ -56,6 +59,8 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
         table.dataSource = self
         table.delegate = self
         table.onDelete = { [weak self] in self?.remove() }
+        table.menu = NSMenu()
+        table.menu?.delegate = self
         let list = NSScrollView()
         list.documentView = table
         list.hasVerticalScroller = true
@@ -132,6 +137,27 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
 
     private var selected: [Meeting] { table.selectedRowIndexes.map { shown[$0] } }
 
+    /// After a change made elsewhere (the popup's menu).
+    func reload() {
+        guard window != nil else { return }
+        all = Meetings.all()
+        filter()
+    }
+
+    /// Right-click: the clicked meeting, or the whole selection when it's part of it, as in Finder.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = table.clickedRow
+        guard row >= 0, row < shown.count else { return }
+        if !table.selectedRowIndexes.contains(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
+        let picked = selected, deletable = picked.contains(where: canDelete)
+        for item in meetingMenu(picked, retry: { [weak self] in self?.onRetry($0); self?.reload() },
+                                delete: deletable ? { [weak self] in self?.remove() } : nil).items {
+            item.menu?.removeItem(item)
+            menu.addItem(item)
+        }
+    }
+
     @objc private func filter() {
         let keep = Set(selected.map(\.name))
         let now = Date(), cal = Calendar.current
@@ -160,7 +186,7 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
             view.textStorage?.setAttributedString(NSAttributedString(string: message, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.secondaryLabelColor]))
         }
         view.scrollToBeginningOfDocument(nil)
-        trash.isHidden = !picked.contains { !$0.waiting }
+        trash.isHidden = !picked.contains(where: canDelete)
         copy.isHidden = one?.transcript == nil
         find.isHidden = one?.transcript == nil
         showPlayer()
@@ -187,22 +213,16 @@ final class Browser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWin
 
     /// Straight to the Trash, no question asked: the Trash is the undo (user's choice).
     @objc private func remove() {
-        let doomed = selected.filter { !$0.waiting }
+        let doomed = selected.filter(canDelete)
         guard !doomed.isEmpty, let first = table.selectedRowIndexes.first, let last = table.selectedRowIndexes.last else { return }
         // The meeting below the deleted ones (or above, at the end of the list) is selected next, so there's no empty page.
         let gone = Set(doomed.map(\.name))
         let next = (shown[(last + 1)...].first { !gone.contains($0.name) } ?? shown[..<first].last { !gone.contains($0.name) })?.name
-        NSWorkspace.shared.recycle(doomed.flatMap { [$0.transcript, $0.audio].compactMap { $0 } }) { [weak self] _, _ in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.all = Meetings.all()
-                self.filter()
-                if self.table.selectedRowIndexes.isEmpty, let row = self.shown.firstIndex(where: { $0.name == next }) {
-                    self.table.selectRowIndexes([row], byExtendingSelection: false)
-                    self.table.scrollRowToVisible(row)
-                }
-                self.onChange()
-            }
+        doomed.forEach(onDelete) // the app refreshes the popup
+        reload()
+        if table.selectedRowIndexes.isEmpty, let row = shown.firstIndex(where: { $0.name == next }) {
+            table.selectRowIndexes([row], byExtendingSelection: false)
+            table.scrollRowToVisible(row)
         }
     }
 

@@ -6,6 +6,11 @@ import SQLite3
 enum Index {
     static var url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Cryo/index.sqlite")
+    private static let schema = """
+        CREATE TABLE IF NOT EXISTS files(name TEXT PRIMARY KEY, mtime REAL, date REAL);
+        CREATE VIRTUAL TABLE IF NOT EXISTS turns USING fts5(name UNINDEXED, speaker, time UNINDEXED, text, tokenize = 'porter unicode61');
+        """
+    private static func open() throws -> DB { try DB(url, schema: schema) }
 
     struct Hit {
         let meeting: String
@@ -27,7 +32,7 @@ enum Index {
     static func sync(folder: URL = Meetings.folder) -> Changes {
         for _ in 0..<2 {
             do {
-                let db = try DB()
+                let db = try open()
                 try db.rows("BEGIN IMMEDIATE")
                 do {
                     let changes = try update(db, folder)
@@ -49,7 +54,7 @@ enum Index {
     /// Drops one meeting right away (delete_meeting), not at the app's next sync. Never creates the index. Turns go
     /// first: if this fails halfway, the leftover files row makes the next sync clean up the rest.
     static func remove(_ name: String) {
-        guard FileManager.default.fileExists(atPath: url.path), let db = try? DB() else { return }
+        guard FileManager.default.fileExists(atPath: url.path), let db = try? open() else { return }
         _ = try? db.rows("DELETE FROM turns WHERE name = ?", name)
         _ = try? db.rows("DELETE FROM files WHERE name = ?", name)
     }
@@ -117,7 +122,7 @@ enum Index {
     /// Runs the query on the text column (not the speaker labels), then again with each word taken literally.
     private static func match(_ query: String, _ run: (DB, String) throws -> [[Any?]]) -> [[Any?]] {
         // Searching never creates or rebuilds the index: that's the app's job.
-        guard FileManager.default.fileExists(atPath: url.path), let db = try? DB() else { return [] }
+        guard FileManager.default.fileExists(atPath: url.path), let db = try? open() else { return [] }
         let plain = query.split(whereSeparator: \.isWhitespace).map(quote).joined(separator: " ")
         for q in [query, plain] {
             if let rows = try? run(db, "text : (\(q))") { return rows }
@@ -136,26 +141,23 @@ enum Index {
     }
 }
 
-private struct SQLError: Error {
+struct SQLError: Error {
     let code: Int32
     var busy: Bool { code == SQLITE_BUSY || code == SQLITE_LOCKED }
 }
 
-/// Just enough SQLite: one connection, statements prepared once and reused.
-private final class DB {
+/// Just enough SQLite: one connection, statements prepared once and reused. Shared by the app and `cryo mcp`, so WAL
+/// and a busy timeout.
+final class DB {
     private var db: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init() throws {
-        try? FileManager.default.createDirectory(at: Index.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try check(sqlite3_open(Index.url.path, &db))
+    init(_ url: URL, schema: String) throws {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try check(sqlite3_open(url.path, &db))
         sqlite3_busy_timeout(db, 5000)
-        try check(sqlite3_exec(db, """
-            PRAGMA journal_mode = WAL;
-            CREATE TABLE IF NOT EXISTS files(name TEXT PRIMARY KEY, mtime REAL, date REAL);
-            CREATE VIRTUAL TABLE IF NOT EXISTS turns USING fts5(name UNINDEXED, speaker, time UNINDEXED, text, tokenize = 'porter unicode61');
-            """, nil, nil, nil))
+        try check(sqlite3_exec(db, "PRAGMA journal_mode = WAL;\n" + schema, nil, nil, nil))
     }
 
     deinit {
@@ -168,7 +170,10 @@ private final class DB {
     }
 
     @discardableResult
-    func rows(_ sql: String, _ args: Any?...) throws -> [[Any?]] {
+    func rows(_ sql: String, _ args: Any?...) throws -> [[Any?]] { try rows(sql, args: args) }
+
+    @discardableResult
+    func rows(_ sql: String, args: [Any?]) throws -> [[Any?]] {
         var s = statements[sql]
         if s == nil {
             try check(sqlite3_prepare_v2(db, sql, -1, &s, nil))

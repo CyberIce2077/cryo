@@ -224,3 +224,39 @@ func sectionTitle(_ s: String) -> NSView {
     return pad
 }
 
+
+/// A menu item that runs a closure; without one it's greyed out.
+final class MenuItem: NSMenuItem {
+    private let run: (() -> Void)?
+
+    init(_ title: String, _ run: (() -> Void)?) {
+        self.run = run
+        super.init(title: title, action: run == nil ? nil : #selector(fire), keyEquivalent: "")
+        target = self
+        isEnabled = run != nil
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func fire() { run?() }
+}
+
+/// What you can do with meetings from a right-click, in the popup and the Meetings window: copy the name (what
+/// agents ask for) or the transcript, try a failed one again, or move them to the Trash.
+/// `delete` is nil for the one being recorded or transcribed.
+func meetingMenu(_ meetings: [Meeting], retry: ((Meeting) -> Void)?, delete: (() -> Void)?) -> NSMenu {
+    func copy(_ s: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+    }
+    let one = meetings.count == 1 ? meetings[0] : nil
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    menu.addItem(MenuItem(meetings.count > 1 ? "Copy Names" : "Copy Name") { copy(meetings.map(\.name).joined(separator: "\n")) })
+    let transcript = one?.transcript.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+    menu.addItem(MenuItem("Copy Transcript", transcript.map { text in { copy(text) } }))
+    if let one, one.failure != nil, let retry { menu.addItem(MenuItem("Try Again") { retry(one) }) }
+    menu.addItem(.separator())
+    menu.addItem(MenuItem(meetings.count > 1 ? "Move \(meetings.count) to Trash" : "Move to Trash", delete))
+    return menu
+}

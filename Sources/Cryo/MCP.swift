@@ -171,7 +171,7 @@ enum MCP {
             guard let meeting = found else { throw Failure("No meeting named \"\(wanted)\". Use list_meetings.") }
             guard let md = meeting.transcript else {
                 if let failure = meeting.failure {
-                    throw Failure("Cryo couldn't transcribe \(wanted): \(failure)\(failure.hasSuffix(".") ? "" : ".") It tries again the next time the app starts, or when the file is replaced.")
+                    throw Failure("Cryo couldn't transcribe \(wanted): \(failure)\(failure.hasSuffix(".") ? "" : ".") It's tried again when the file is replaced or the user picks Try Again in Cryo (right-click the meeting).")
                 }
                 guard appRunning() else { throw Failure("\(wanted): \(meeting.details.lowercased()). " + notRunning) }
                 throw Failure("\(wanted): \(meeting.details.lowercased())" + (wait > 0 ? " after \(wait) s." : ". Pass wait_seconds to wait for it."))
@@ -215,12 +215,12 @@ enum MCP {
             guard !Meetings.isRecording(wanted) else {
                 throw Failure("\(wanted) is one of the user's own recordings. Only meetings imported from a file can be deleted here; the user can delete it in Cryo.")
             }
-            guard !meeting.waiting, Meetings.transcribing(pending: pending) != wanted else {
+            guard !meeting.waiting, Jobs.running(pending: pending) != wanted else {
                 throw Failure("\(wanted) is being transcribed right now. Try again once it's done (get_transcript with wait_seconds).")
             }
             let files = Meetings.files(of: wanted, in: folder)
             for file in files { try FileManager.default.removeItem(at: file) }
-            Meetings.setFailure(nil, of: wanted, pending: pending)
+            Jobs.remove(wanted, pending: pending)
             Index.remove(wanted)
             return "Deleted \(wanted) for good: " + files.map(\.lastPathComponent).joined(separator: ", ") + "."
         default:
@@ -249,12 +249,12 @@ enum MCP {
             throw Failure("\"\(name)\" looks like one of Cryo's own recordings. Add a few words after the time, e.g. \"\(name) Support call\".")
         }
         if let old = Meetings.all(in: folder, pending: pending).first(where: { $0.name == name }) {
-            guard !old.waiting, Meetings.transcribing(pending: pending) != name else { throw Failure("\"\(name)\" is being recorded or transcribed right now. Pick another name.") }
+            guard !old.waiting, Jobs.running(pending: pending) != name else { throw Failure("\"\(name)\" is being recorded or transcribed right now. Pick another name.") }
             guard args["replace"] as? Bool == true else {
                 throw Failure("A meeting named \"\(name)\" already exists. Pick another name, or pass replace: true to replace it.")
             }
             for file in Meetings.files(of: name, in: folder) { try discard(file) }
-            Meetings.setFailure(nil, of: name, pending: pending)
+            Jobs.remove(name, pending: pending)
         }
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let temp = folder.appendingPathComponent(".import-\(UUID().uuidString).\(ext)") // hidden: not a meeting

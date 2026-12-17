@@ -43,6 +43,53 @@ private final class Rate { var value = 48000.0 }
 /// Records the mic (you) and everything the Mac plays (the others on the call) into two tracks.
 /// System audio comes from a Core Audio process tap: no screen recording permission, no bot in the call.
 final class Recorder {
+    /// Recordings start and stop here, never on the main thread: opening a Bluetooth headset's mic already in a call
+    /// blocks for 3 s (AVAudioEngine waits for a format change that never comes), which froze the popup.
+    static let queue = DispatchQueue(label: "cryo.recorder", qos: .userInitiated)
+    private static var current: Recorder? // only touched on `queue`
+    /// Shorter recordings are a misclick: dropped, not transcribed (an empty one can't be).
+    static let shortest = 2.0
+
+    /// Starts recording into `dir` on the recorder queue; `done` gets the error, if any, on the main queue.
+    static func start(into dir: URL, systemAudio: Bool, done: @escaping (Error?) -> Void) {
+        queue.async {
+            do {
+                current = try Recorder(into: dir, systemAudio: systemAudio)
+                DispatchQueue.main.async { done(nil) }
+            } catch {
+                try? FileManager.default.removeItem(at: dir)
+                DispatchQueue.main.async { done(error) }
+            }
+        }
+    }
+
+    /// Stops the recording (after its start, if that's still going) and finishes its files. `done`, on the main queue,
+    /// gets whether it's worth transcribing; a misclick's folder is deleted.
+    static func stop(_ dir: URL, done: @escaping (Bool) -> Void) {
+        queue.async {
+            current?.stop()
+            current = nil
+            let keep = Recorder.keep(dir)
+            DispatchQueue.main.async { done(keep) }
+        }
+    }
+
+    /// At quit: waits for the files to be finished.
+    static func stopNow() {
+        queue.sync {
+            current?.stop()
+            current = nil
+        }
+    }
+
+    /// Long enough to transcribe; a shorter recording's folder is deleted.
+    static func keep(_ dir: URL) -> Bool {
+        let tracks = ["mic.caf", "call.caf"].map { Transcriber.length(dir.appendingPathComponent($0)) }
+        if tracks.max() ?? 0 >= shortest { return true }
+        try? FileManager.default.removeItem(at: dir)
+        return false
+    }
+
     private let engine = AVAudioEngine()
     private var mic: Track?
     private var call: Track?
@@ -100,12 +147,15 @@ final class Recorder {
         Mic.use(in: engine)
         installMicTap()
         // Plugging in headphones or switching mics stops the engine; pick the new device up and keep going.
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            guard let self, mic != nil else { return }
-            engine.inputNode.removeTap(onBus: 0)
-            Mic.use(in: engine)
-            installMicTap()
-            try? engine.start()
+        // On the recorder queue, since switching to a Bluetooth mic can block for seconds.
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            Recorder.queue.async { [weak self] in
+                guard let self, mic != nil else { return }
+                engine.inputNode.removeTap(onBus: 0)
+                Mic.use(in: engine)
+                installMicTap()
+                try? engine.start()
+            }
         }
         try engine.start()
     }

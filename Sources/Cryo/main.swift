@@ -5,16 +5,13 @@ import UserNotifications
 final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private let tray = Tray()
     private let settings = Settings()
-    private var recorder: Recorder?
+    /// Shown as recording from the click on, while Recorder starts it on its own queue.
     private var recording: (name: String, since: Date)?
     private let calls = CallWatch()
     private var automatic = false // started because a browser took the mic: only these stop on their own
     private let browser = Browser()
-    /// Waiting to be transcribed, oldest first. `source` is a file to import; recordings already have their tracks.
-    private var queue: [(name: String, source: URL?)] = []
+    /// The job being transcribed; the queue itself is in SQLite (Jobs).
     private var current: String?
-    /// When each failed; not retried until the next launch or until its file is replaced, so a bad file can't loop.
-    private var failed: [String: Date] = [:]
     private var status: String?
     private var problem = false
     private var watcher: DispatchSourceFileSystemObject?
@@ -26,7 +23,18 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         tray.onStop = { [weak self] in self?.stop() }
         tray.onSettings = { [weak self] in self?.settings.show() }
         tray.onOpen = { [weak self] in self?.browser.show(selecting: $0) }
-        browser.onChange = { [weak self] in self?.refresh() }
+        tray.onDelete = { [weak self] in
+            self?.delete($0)
+            self?.browser.reload()
+        }
+        tray.onRetry = { [weak self] in
+            self?.retry($0)
+            self?.browser.reload()
+        }
+        tray.canDelete = { [weak self] in self?.canDelete($0) ?? false }
+        browser.onDelete = { [weak self] in self?.delete($0) }
+        browser.onRetry = { [weak self] in self?.retry($0) }
+        browser.canDelete = { [weak self] in self?.canDelete($0) ?? false }
         calls.onStart = { [weak self] in self?.record($0) }
         calls.onStop = { [weak self] in
             guard let self, automatic else { return }
@@ -55,11 +63,12 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
             Meetings.purgeTranscripts()
             self?.refresh()
         }
-        // Everything that failed is tried again now, so the reasons left for `cryo mcp` are out of date.
-        try? FileManager.default.removeItem(at: Meetings.failures())
-        Meetings.setTranscribing(nil)
-        // Recordings left behind by a quit or crash mid-meeting get transcribed now.
-        for m in Meetings.all().reversed() where m.waiting { enqueue(m.name) }
+        // A job cut off by a quit or crash runs again, and failed ones while they have tries left.
+        Jobs.recover()
+        // Recordings left behind by a quit or crash mid-meeting get transcribed now; misclicks are dropped.
+        for m in Meetings.all().reversed() where m.waiting && Recorder.keep(Meetings.pending.appendingPathComponent(m.name)) {
+            Jobs.add(m.name, again: false)
+        }
         watchFolder()
         pickUpDroppedFiles(index: false) // a fast launch: the index catches up with the next change in the folder
         refresh()
@@ -69,11 +78,34 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
     }
 
     func applicationWillTerminate(_: Notification) {
-        recorder?.stop() // finishes the files; the next launch transcribes them
+        Recorder.stopNow() // finishes the files; the next launch transcribes them
     }
 
     private func refresh() {
         tray.update(recording: recording?.since, transcribing: current, status: status, problem: problem, meetings: Meetings.all())
+    }
+
+    // MARK: A meeting's menu
+
+    /// Not while it's being recorded or transcribed.
+    private func canDelete(_ m: Meeting) -> Bool { m.name != current && m.name != recording?.name }
+
+    private func delete(_ m: Meeting) {
+        guard canDelete(m) else { return }
+        do {
+            try Meetings.trash(m)
+            if problem, status?.contains(Meetings.title(m.name)) == true { status = nil; problem = false } // its failure
+        } catch {
+            show(problem: "Couldn't delete \(Meetings.title(m.name)): \(error.localizedDescription)")
+        }
+        refresh()
+    }
+
+    private func retry(_ m: Meeting) {
+        Jobs.add(m.name, source: m.waiting ? nil : m.audio)
+        if problem { status = nil; problem = false }
+        refresh()
+        next()
     }
 
     private func show(problem message: String) {
@@ -93,19 +125,21 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
                     if app == nil { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!) }
                     return
                 }
-                guard recorder == nil else { return }
+                guard recording == nil else { return }
                 Player.shared.stop() // system audio is recorded too, so a recording still playing would end up in this one
                 let name = Meetings.newName()
-                do {
-                    recorder = try Recorder(into: Meetings.pending.appendingPathComponent(name), systemAudio: Meetings.systemAudio)
-                    recording = (name, Date())
-                    automatic = app != nil
-                    if let app { notify("recording-started", "Recording started", "\(app.name) is using the microphone", category: "recording") }
-                    if problem { status = nil; problem = false }
-                    refresh()
-                } catch {
-                    try? FileManager.default.removeItem(at: Meetings.pending.appendingPathComponent(name))
-                    show(problem: error.localizedDescription)
+                // The popup says Recording at once; the mic may take seconds to open (a Bluetooth headset in a call).
+                recording = (name, Date())
+                automatic = app != nil
+                if problem { status = nil; problem = false }
+                refresh()
+                Recorder.start(into: Meetings.pending.appendingPathComponent(name), systemAudio: Meetings.systemAudio) { [self] error in
+                    if let error {
+                        if recording?.name == name { recording = nil; automatic = false }
+                        show(problem: error.localizedDescription)
+                    } else if let app, recording?.name == name {
+                        notify("recording-started", "Recording started", "\(app.name) is using the microphone", category: "recording")
+                    }
                 }
             }
         }
@@ -115,12 +149,14 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         if automatic, byHand { calls.stoppedByHand() } // not again until the browser lets go of the mic
         automatic = false
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["recording-started"])
-        recorder?.stop()
-        recorder = nil
-        if let name = recording?.name { enqueue(name) }
+        guard let name = recording?.name else { return }
         recording = nil
         refresh()
-        next()
+        Recorder.stop(Meetings.pending.appendingPathComponent(name)) { [self] keep in
+            if keep { Jobs.add(name) }
+            refresh()
+            next()
+        }
     }
 
     // MARK: Importing
@@ -145,11 +181,13 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             var copying = false
-            for m in Meetings.all() where (m.transcript == nil || Meetings.stale(m)) && !m.waiting {
+            let failed = Jobs.failures(), queued = Set(Jobs.queued())
+            for m in Meetings.all() where (m.transcript == nil || Meetings.stale(m)) && !m.waiting && m.name != current && !queued.contains(m.name) {
                 guard let file = m.audio else { continue }
                 let changed = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
-                if let at = failed[m.name], max(changed, Meetings.added(file) ?? .distantPast) < at { continue } // same file failed
-                if Date().timeIntervalSince(changed) < 3 { copying = true } else { enqueue(m.name, source: file) }
+                // The same file failed: not again until it's replaced (or Try Again), so a bad file can't loop.
+                if let at = failed[m.name]?.at, max(changed, Meetings.added(file) ?? .distantPast) < at { continue }
+                if Date().timeIntervalSince(changed) < 3 { copying = true } else { Jobs.add(m.name, source: file) }
             }
             if copying { pickUpDroppedFiles(after: 3) }
             if index { indexing.async { Index.sync() } }
@@ -162,19 +200,10 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
 
     // MARK: Transcribing
 
-    private func enqueue(_ name: String, source: URL? = nil) {
-        guard current != name, !queue.contains(where: { $0.name == name }) else { return }
-        queue.append((name, source))
-    }
-
-    /// One at a time, in order.
+    /// One at a time, oldest first. The job is marked running in Jobs, so `cryo mcp` won't delete or replace it meanwhile.
     private func next() {
-        queue.removeAll { $0.source.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false } // deleted while it waited
-        guard current == nil, !queue.isEmpty else { return }
-        let job = queue.removeFirst()
+        guard current == nil, let job = Jobs.take() else { return }
         current = job.name
-        Meetings.setTranscribing(job.name) // so `cryo mcp` won't delete or replace it meanwhile
-        Meetings.setFailure(nil, of: job.name)
         status = "Transcribing…"
         problem = false
         refresh()
@@ -194,11 +223,9 @@ final class App: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelega
             }
             DispatchQueue.main.async { [self] in
                 current = nil
-                Meetings.setTranscribing(nil)
+                Jobs.finish(job.name, error: reason) // a failure stays listed, for get_transcript and list_meetings
                 if let failure {
-                    failed[job.name] = Date()
-                    Meetings.setFailure(reason, of: job.name) // for get_transcript and list_meetings
-                    show(problem: failure + " Cryo tries again the next time it starts.")
+                    show(problem: failure + (failure.hasSuffix(".") ? "" : ".") + " Right-click it to try again or delete it.")
                 } else {
                     status = nil
                     refresh()
