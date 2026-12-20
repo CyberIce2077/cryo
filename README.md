@@ -12,6 +12,10 @@
   <img alt="License" src="https://img.shields.io/badge/license-MIT-a6ddf8">
 </p>
 
+<p align="center">
+  <img src="docs/meetings.png" width="760" alt="Cryo's Meetings window: a list of meetings on the left, and on the right a transcript with speaker, time and text on each line">
+</p>
+
 ## Why Cryo
 
 Meeting note-takers send your calls to someone's cloud, join as a bot and charge a subscription. Cryo is one small app that does the part that matters, offline:
@@ -32,7 +36,19 @@ Meeting note-takers send your calls to someone's cloud, join as a bot and charge
 
   "Me" is your microphone; "Speaker 1", "Speaker 2"… are the others, numbered per meeting.
 - **Transcribe files you already have.** Drop any audio or video file (m4a, mp3, wav, mp4, mov…) into `~/Meetings`, and it gets a transcript too.
-- **`cryo mcp`** is a stdio MCP server, so Claude Code, Claude Desktop, Qwen Code, LM Studio, Cursor and other agents can list your meetings and read transcripts to write summaries, follow-ups and tasks.
+- **`cryo mcp`** is a stdio MCP server, so Claude Code, Claude Desktop, Qwen Code, LM Studio, Cursor and other agents can list your meetings and read transcripts to write summaries, follow-ups and tasks. For example, asked in Claude Code:
+
+  > **What did I promise in Friday's call?**
+  >
+  > On Friday's call (2026-12-18 14:00), you made three commitments:
+  >
+  > 1. **Send your data processing agreement to their legal team on Saturday (Dec 19).** Priya said legal sign-off on sharing the data export is the bottleneck. `[00:00:35]`
+  > 2. **Set up single sign-on before the pilot starts on Jan 12.** Priya (Speaker 2) asked for it, and it depends on them sending you their identity provider details first. `[00:04:37]`
+  > 3. **Keep the pilot under $10k for 20 seats.** If they need more seats, you'll talk again before the pilot ends. `[00:02:06]`
+  >
+  > Saturday's call doesn't mention the agreement or single sign-on, so I can't tell whether you sent the agreement.
+
+  It listed the meetings, searched for what you said, and read only that one transcript. (The meetings in these examples are made up.)
 
 What keeps it simple:
 
@@ -91,6 +107,10 @@ Click the snowflake in the menu bar, then **Record**. A red star appears on the 
 If Cryo quits or crashes during a meeting, what was recorded so far is transcribed the next time it starts.
 
 ### The menu
+
+<p align="center">
+  <img src="docs/menu.png" width="320" alt="Cryo's menu: a Record card with the microphone and System audio, a list of meetings with a play button and the days left before each recording is deleted, and Meetings, Settings and Quit buttons">
+</p>
 
 The menu shows what Cryo records: your microphone by name (it follows the system default, or the one you pick in Settings, and updates when you plug in a headset), and System audio when that's on. Below that is a scrolling list of your meetings, newest first: whatever arrived in the folder last is on top. Each recording shows how long it has left before it's deleted, and its play button plays and pauses it right in Cryo. Starting a recording stops playback.
 
