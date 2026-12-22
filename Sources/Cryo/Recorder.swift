@@ -180,7 +180,9 @@ final class Recorder {
 
     private func installMicTap() {
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
+        // The hardware's format, not the node's output format: right after a device switch (a Bluetooth headset going
+        // into or out of hands-free mode) the output format is still the old rate, and a tap at that rate throws and kills the app.
+        let format = input.inputFormat(forBus: 0)
         guard format.sampleRate > 0 else { return }
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
             // The first channel is the mic itself; multichannel interfaces add more.
