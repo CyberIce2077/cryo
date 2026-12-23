@@ -1,7 +1,8 @@
-APP := build/Cryo.app
+# Spotlight skips folders ending in .noindex, so only the installed app shows up in search.
+APP := build.noindex/Cryo.app
 BIN := $(APP)/Contents/MacOS/Cryo
 VERSION := $(shell /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
-ZIP := build/Cryo-$(VERSION).zip
+ZIP := build.noindex/Cryo-$(VERSION).zip
 ID := io.github.cyberice2077.cryo
 KC := $(HOME)/Library/Keychains/cryo-signing.keychain-db
 LSREGISTER := /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
@@ -44,7 +45,7 @@ install: $(BIN)
 # The zip the Homebrew cask downloads. Every release must carry the same signature, or users lose their permissions.
 release: $(BIN)
 	@[ "$(SIGN)" = "Cryo Developer" ] || { echo "Releases need the Cryo Developer identity: run make cert first."; exit 1; }
-	rm -f $(ZIP)
+	rm -f build.noindex/Cryo-*.zip # GitHub keeps the old ones
 	ditto -c -k --keepParent $(APP) $(ZIP)
 	@shasum -a 256 $(ZIP)
 
@@ -62,11 +63,11 @@ cert:
 
 # The parts that need no audio or models: transcript assembly, the meetings folder, the MCP tools, the transcript view.
 check:
-	mkdir -p build
-	swiftc -swift-version 5 -target arm64-apple-macos14.2 $(addprefix Sources/Cryo/,Transcript.swift Meetings.swift MCP.swift Browser.swift UI.swift Index.swift Jobs.swift Player.swift Agents.swift Mic.swift CallWatch.swift) Tests/main.swift -o build/check
-	build/check
+	mkdir -p build.noindex
+	swiftc -swift-version 5 -target arm64-apple-macos14.2 $(addprefix Sources/Cryo/,Transcript.swift Meetings.swift MCP.swift Browser.swift UI.swift Index.swift Jobs.swift Player.swift Agents.swift Mic.swift CallWatch.swift) Tests/main.swift -o build.noindex/check
+	build.noindex/check
 
 clean:
-	rm -rf build .build
+	rm -rf build.noindex .build
 
 .PHONY: install release cert check clean
